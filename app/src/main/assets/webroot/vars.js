@@ -577,7 +577,7 @@ const ABOUT_LINKS = {
     original: `https://github.com/${ABOUT_ORIGINAL_AUTHOR_GITHUB}`,
     telegram: SUPPORT_TELEGRAM_URL,
     repo: ABOUT_REPO_URL,
-    releases: `${ABOUT_REPO_URL}/releases/latest`,
+    releases: `${ABOUT_REPO_URL}/releases`,
     issues: `${ABOUT_REPO_URL}/issues`,
     xray: "https://github.com/XTLS/Xray-core",
     openxtun: "https://github.com/vincentng295/openxtun",
