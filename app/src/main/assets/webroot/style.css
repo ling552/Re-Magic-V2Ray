@@ -4254,3 +4254,23 @@ textarea { border-radius: 20px !important; }
 }
 .hub-row.is-disabled { opacity: .48; }
 .hub-row.is-disabled .hub-check { cursor: not-allowed; }
+
+/* ===== Rounded-corner clipping fixes =====
+   The glass cards are rounded, but their rows paint their own backgrounds and
+   the selected-node stripe is a square pseudo element, so pieces used to poke
+   out of the corners. Clip the category card; while one of its menus is open,
+   let it overflow again so the menu is not cut off. */
+.category-group { overflow: hidden; }
+.category-group:has(.category-dropdown-menu.show),
+.category-group:has(.node-dropdown-menu.show) { overflow: visible; }
+
+/* These panels are layout sections, not padded cards: give them breathing room
+   so toolbars, status dots and charts cannot sit on the rounded edge. */
+.latency-panel,
+.traffic-panel,
+.log-panel,
+.hosts-panel {
+    padding: 18px;
+    overflow: hidden;
+}
+.import-section { padding: 16px; overflow: hidden; }

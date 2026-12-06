@@ -58,7 +58,7 @@
         var p = T.get(), ok = T.systemColorSupported();
         m.checked = ok && p.color === 'system';
         m.disabled = !ok;
-        var row = m.closest('.hub-row');
+        var row = m.closest('.hub-row') || m.closest('.setting-item-row');
         if (row) row.classList.toggle('is-disabled', !ok);
         m.title = ok ? '' : 'Android 12+';
     }
