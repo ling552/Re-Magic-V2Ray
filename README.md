@@ -15,7 +15,7 @@ Re Magic V2Ray keeps the root daemon / Netfilter routing engine and the VpnServi
 
 ## Install
 
-Download an APK from [Releases](https://github.com/ling552/Re-Magic-V2Ray/releases), or build it from source.
+Build the APK from source (see below). Tagged source snapshots are published on [Releases](https://github.com/ling552/Re-Magic-V2Ray/releases).
 
 The APK also doubles as a flashable module zip: rename `.apk` to `.zip` and flash it in Magisk, KernelSU or APatch.
 
