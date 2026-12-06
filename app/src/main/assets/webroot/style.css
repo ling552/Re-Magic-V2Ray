@@ -4274,3 +4274,45 @@ textarea { border-radius: 20px !important; }
     overflow: hidden;
 }
 .import-section { padding: 16px; overflow: hidden; }
+
+/* ===== Popup menus: fixed layer, viewport-aware and scrollable ===== */
+#mv-popup-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 1140;
+    pointer-events: none;
+}
+#mv-popup-layer > * { pointer-events: auto; }
+
+.category-dropdown-menu,
+.node-dropdown-menu,
+.import-add-dropdown,
+.dash-more-menu {
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+    scrollbar-color: var(--md-outline) transparent;
+}
+.category-dropdown-menu::-webkit-scrollbar,
+.node-dropdown-menu::-webkit-scrollbar,
+.import-add-dropdown::-webkit-scrollbar,
+.dash-more-menu::-webkit-scrollbar { width: 4px; }
+.category-dropdown-menu::-webkit-scrollbar-thumb,
+.node-dropdown-menu::-webkit-scrollbar-thumb,
+.import-add-dropdown::-webkit-scrollbar-thumb,
+.dash-more-menu::-webkit-scrollbar-thumb { background: var(--md-outline); border-radius: 4px; }
+
+/* JS sets position/left/top/max-height inline; this only guarantees the layer
+   rules win over the original absolute positioning. */
+.mv-popup {
+    position: fixed !important;
+    right: auto !important;
+    bottom: auto !important;
+    z-index: 1150 !important;
+    border-radius: 20px !important;
+    background: color-mix(in srgb, var(--md-surface-3) 92%, transparent) !important;
+    -webkit-backdrop-filter: blur(24px) saturate(170%);
+    backdrop-filter: blur(24px) saturate(170%);
+    box-shadow: 0 18px 48px rgba(0,0,0,.34), inset 0 1px 0 var(--mv-glass-highlight);
+}
+.mv-popup button { white-space: normal; }

@@ -2342,22 +2342,22 @@ function toggleCategoryExpand(event, category) {
 
 function toggleCategoryMenu(event, button) {
     event.stopPropagation();
-    const currentMenu = button.nextElementSibling;
+    const currentMenu = button._mvMenu || button.nextElementSibling;
+    if (!currentMenu) return;
+    button._mvMenu = currentMenu;
     const isOpen = currentMenu.classList.contains('show');
     closeAllMenus();
-    if (!isOpen) {
-        currentMenu.classList.add('show');
-    }
+    if (!isOpen) showPopupMenu(currentMenu, button);
 }
 
 function toggleNodeMenu(event, button) {
     event.stopPropagation();
-    const currentMenu = button.nextElementSibling;
+    const currentMenu = button._mvMenu || button.nextElementSibling;
+    if (!currentMenu) return;
+    button._mvMenu = currentMenu;
     const isOpen = currentMenu.classList.contains('show');
     closeAllMenus();
-    if (!isOpen) {
-        currentMenu.classList.add('show');
-    }
+    if (!isOpen) showPopupMenu(currentMenu, button);
 }
 
 async function deleteNode(event, category, id) {
@@ -3879,9 +3879,106 @@ function deduplicateCategory(category) {
     showToast(t('toast_dedup_done', { removed, total: catData.nodes.length }), removed > 0 ? 'success' : 'info');
 }
 
+// ---------------------------------------------------------------------------
+// Popup menus. A menu is moved into a fixed layer while open so no rounded,
+// filtered card can clip it, then positioned next to its button with a
+// viewport-aware height: it opens above when there is no room below, and its
+// own scroll area keeps long menus (category/node actions) reachable above the
+// bottom navigation bar.
+// ---------------------------------------------------------------------------
+function _popupLayer() {
+    let layer = document.getElementById('mv-popup-layer');
+    if (!layer) {
+        layer = document.createElement('div');
+        layer.id = 'mv-popup-layer';
+        document.body.appendChild(layer);
+    }
+    return layer;
+}
+
+function _clearPopupStyle(menu) {
+    ['position', 'left', 'top', 'right', 'bottom', 'maxHeight', 'maxWidth',
+     'overflowY', 'transformOrigin', 'zIndex', 'width'].forEach(p => menu.style.removeProperty(p));
+}
+
+function showPopupMenu(menu, anchor) {
+    if (!menu || !anchor) return;
+    if (menu._mvHome) hidePopupMenu(menu);
+    menu._mvHome = { parent: menu.parentNode, next: menu.nextSibling };
+    _popupLayer().appendChild(menu);
+    menu.classList.add('mv-popup', 'show');
+    menu.scrollTop = 0;
+    menu._mvAnchor = anchor;
+    _positionPopupMenu(menu, anchor);
+    if (anchor && anchor.setAttribute) anchor.setAttribute('aria-expanded', 'true');
+}
+
+function hidePopupMenu(menu) {
+    if (!menu) return;
+    menu.classList.remove('show', 'mv-popup');
+    const home = menu._mvHome;
+    if (home && home.parent && home.parent.isConnected) {
+        home.parent.insertBefore(menu, home.next && home.next.parentNode === home.parent ? home.next : null);
+    } else if (menu.parentNode && menu.parentNode.id === 'mv-popup-layer') {
+        menu.remove();
+    }
+    if (menu._mvHome) delete menu._mvHome;
+    if (menu._mvAnchor) {
+        if (menu._mvAnchor.setAttribute) menu._mvAnchor.setAttribute('aria-expanded', 'false');
+        delete menu._mvAnchor;
+    }
+    _clearPopupStyle(menu);
+}
+
+function _positionPopupMenu(menu, anchor) {
+    const margin = 10;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    // Keep the menu clear of the floating bottom navigation.
+    const nav = document.querySelector('.bottom-nav');
+    const navTop = nav && getComputedStyle(nav).display !== 'none'
+        ? nav.getBoundingClientRect().top - 8 : vh - margin;
+    const safeBottom = Math.max(margin, navTop);
+    const a = anchor.getBoundingClientRect();
+
+    menu.style.position = 'fixed';
+    menu.style.right = 'auto';
+    menu.style.bottom = 'auto';
+    menu.style.zIndex = '1150';
+    menu.style.maxWidth = Math.max(160, vw - margin * 2) + 'px';
+
+    const mw = Math.min(menu.offsetWidth, vw - margin * 2);
+    const mh = menu.offsetHeight;
+    let left = a.right - mw;
+    left = Math.max(margin, Math.min(left, vw - mw - margin));
+
+    const below = safeBottom - a.bottom - 8;
+    const above = a.top - margin - 8;
+    const openBelow = below >= Math.min(mh, 180) || below >= above;
+    const space = Math.max(72, openBelow ? below : above);
+    const height = Math.min(mh, space);
+    menu.style.maxHeight = height + 'px';
+    menu.style.overflowY = 'auto';
+    menu.style.overflowX = 'hidden';
+    menu.style.transformOrigin = openBelow ? 'top right' : 'bottom right';
+
+    let top = openBelow ? a.bottom + 8 : a.top - 8 - height;
+    top = Math.max(margin, Math.min(top, safeBottom - height));
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+}
+
+// A page scroll or a rotation detaches a fixed menu from its button; close it.
+window.addEventListener('scroll', (e) => {
+    if (e.target && e.target.closest && e.target.closest('#mv-popup-layer')) return;
+    if (document.querySelector('.mv-popup')) closeAllMenus();
+}, true);
+window.addEventListener('resize', () => { if (document.querySelector('.mv-popup')) closeAllMenus(); });
+
 function closeAllMenus() {
-    document.querySelectorAll('.category-dropdown-menu').forEach(menu => menu.classList.remove('show'));
-    document.querySelectorAll('.node-dropdown-menu').forEach(menu => menu.classList.remove('show'));
+    document.querySelectorAll('.mv-popup').forEach(hidePopupMenu);
+    document.querySelectorAll('.category-dropdown-menu, .node-dropdown-menu')
+        .forEach(menu => { if (menu.classList.contains('show')) hidePopupMenu(menu); });
     closeImportAddMenu();
     closeDashMenu();
     closeTabMenu();
@@ -3893,17 +3990,15 @@ function closeAllMenus() {
 function toggleDashMenu(event) {
     event.stopPropagation();
     const menu = document.getElementById('dash-more-menu');
+    if (!menu) return;
     const isOpen = menu.classList.contains('show');
     closeAllMenus();
-    if (!isOpen) {
-        menu.classList.add('show');
-        document.getElementById('dash-more-btn').setAttribute('aria-expanded', 'true');
-    }
+    if (!isOpen) showPopupMenu(menu, document.getElementById('dash-more-btn'));
 }
 
 function closeDashMenu() {
     const menu = document.getElementById('dash-more-menu');
-    if (menu) menu.classList.remove('show');
+    if (menu && menu.classList.contains('show')) hidePopupMenu(menu);
     const btn = document.getElementById('dash-more-btn');
     if (btn) btn.setAttribute('aria-expanded', 'false');
 }
@@ -3920,11 +4015,11 @@ document.addEventListener('keydown', (e) => {
 function toggleTabMenu(event) {
     event.stopPropagation();
     const menu = document.getElementById('tab-menu');
+    if (!menu) return;
     const isOpen = menu.classList.contains('show');
     closeAllMenus();
     if (!isOpen) {
-        menu.classList.add('show');
-        document.getElementById('tab-menu-btn').setAttribute('aria-expanded', 'true');
+        showPopupMenu(menu, document.getElementById('tab-menu-btn'));
         const current = menu.querySelector('.tab-menu-item.active') || menu.querySelector('.tab-menu-item');
         if (current) current.focus();
     }
@@ -3932,7 +4027,7 @@ function toggleTabMenu(event) {
 
 function closeTabMenu() {
     const menu = document.getElementById('tab-menu');
-    if (menu) menu.classList.remove('show');
+    if (menu && menu.classList.contains('show')) hidePopupMenu(menu);
     const btn = document.getElementById('tab-menu-btn');
     if (btn) btn.setAttribute('aria-expanded', 'false');
 }
@@ -3963,16 +4058,15 @@ document.addEventListener('keydown', (e) => {
 function toggleImportAddMenu(event) {
     event.stopPropagation();
     const dropdown = document.getElementById('import-add-dropdown');
+    if (!dropdown) return;
     const isOpen = dropdown.classList.contains('show');
     closeAllMenus();
-    if (!isOpen) {
-        dropdown.classList.add('show');
-    }
+    if (!isOpen) showPopupMenu(dropdown, event.currentTarget);
 }
 
 function closeImportAddMenu() {
     const dropdown = document.getElementById('import-add-dropdown');
-    if (dropdown) dropdown.classList.remove('show');
+    if (dropdown && dropdown.classList.contains('show')) hidePopupMenu(dropdown);
 }
 
 // Proxy Chain Modal
