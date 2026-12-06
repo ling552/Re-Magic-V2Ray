@@ -278,6 +278,13 @@ final class ModuleInstaller {
      * has been no boot yet, so launch it now (the helper daemonizes itself).
      * Best effort: if it does not come up, the next reboot starts it.
      */
+    /** Boot receiver entry point: start the module service when its control pipe is absent. */
+    static void ensureServiceRunning(Context ctx) {
+        RootShell.init(ctx);
+        if (!RootShell.hasRoot()) return;
+        startService();
+    }
+
     private static void startService() {
         RootShell.run(
                 "M=" + RootShell.sq(MODDIR) + "\n"
