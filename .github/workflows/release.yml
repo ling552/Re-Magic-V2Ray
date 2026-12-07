@@ -51,14 +51,29 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - uses: android-actions/setup-android@v3
-
+      # The runner already carries the command-line tools; setup-android@v3
+      # still asks the SDK for the retired 'tools' package and dies on it, so
+      # the SDK is used as shipped and only the missing pieces are installed.
       - name: Install SDK 35, build-tools and the pinned NDK
         run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;23.1.7779620"
-          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/23.1.7779620" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_ROOT=$ANDROID_SDK_ROOT/ndk/23.1.7779620" >> "$GITHUB_ENV"
+          set -euo pipefail
+          ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          test -d "$ROOT" || { echo "::error::no Android SDK at $ROOT"; exit 1; }
+          SDKM=$(find "$ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f | sort | tail -n 1)
+          test -n "$SDKM" || { echo "::error::no sdkmanager under $ROOT"; exit 1; }
+          echo "sdk root: $ROOT"
+          echo "sdkmanager: $SDKM"
+          printf 'y\n%.0s' $(seq 1 60) | timeout 600 "$SDKM" --sdk_root="$ROOT" --licenses > /dev/null 2>&1 || true
+          timeout 1800 "$SDKM" --sdk_root="$ROOT" "platforms;android-35" "build-tools;35.0.0" "ndk;23.1.7779620"
+          NDK="$ROOT/ndk/23.1.7779620"
+          test -d "$NDK/toolchains/llvm/prebuilt" || { echo "::error::NDK not at $NDK"; ls "$ROOT/ndk"; exit 1; }
+          echo "NDK: $(cat "$NDK/source.properties" | tr '\n' ' ')"
+          {
+            echo "ANDROID_HOME=$ROOT"
+            echo "ANDROID_SDK_ROOT=$ROOT"
+            echo "ANDROID_NDK_HOME=$NDK"
+            echo "ANDROID_NDK_ROOT=$NDK"
+          } >> "$GITHUB_ENV"
 
       - name: Cache the native dependency downloads
         uses: actions/cache@v4
