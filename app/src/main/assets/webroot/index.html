@@ -170,15 +170,15 @@
                         <span class="hub-label" data-i18n="tab_access">Access permissions</span>
                         <span class="hub-chevron" aria-hidden="true">›</span>
                     </button>
-                    <button type="button" class="hub-row" onclick="openSettingsPage('tab-traffic')">
-                        <span class="hub-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19V5M4 19h16"/><path d="M7 15l3-4 3 2 5-7"/></svg></span>
-                        <span class="hub-label" data-i18n="tab_traffic">Traffic monitor</span>
-                        <span class="hub-chevron" aria-hidden="true">›</span>
-                    </button>
                 </div>
 
                 <div class="hub-group-label" data-i18n="settings_group_more">More</div>
                 <div class="hub-group">
+                    <button type="button" class="hub-row" onclick="openSettingsPage('tab-log')">
+                        <span class="hub-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg></span>
+                        <span class="hub-label" data-i18n="tab_log">Xray log</span>
+                        <span class="hub-chevron" aria-hidden="true">›</span>
+                    </button>
                     <button type="button" class="hub-row" onclick="openSettingsPage('tab-appsettings')">
                         <span class="hub-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></span>
                         <span class="hub-label" data-i18n="tab_appsettings">App settings</span>
@@ -2201,10 +2201,10 @@ extras  uri, name, exclude</pre>
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6h5"/></svg>
                 <span data-i18n="nav_latency">Latency</span>
             </button>
-            <button type="button" class="bottom-nav-item" data-nav="tab-log"
-                    onclick="switchTab('tab-log', event)">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg>
-                <span data-i18n="nav_log">Log</span>
+            <button type="button" class="bottom-nav-item" data-nav="tab-traffic"
+                    onclick="switchTab('tab-traffic', event)">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19V5M4 19h16"/><path d="M7 15l3-4 3 2 5-7"/></svg>
+                <span data-i18n="nav_traffic">Traffic</span>
             </button>
             <button type="button" class="bottom-nav-item" data-nav="tab-more"
                     onclick="switchTab('tab-more', event)">

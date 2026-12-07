@@ -4327,7 +4327,14 @@ html, body {
     max-width: 100%;
     overflow-x: hidden;
     overscroll-behavior-x: none;
+    /* Scroll anchoring re-adjusts scrollTop whenever the collapsing bar changes
+       height, which fed straight back into --p and made the buttons vibrate at
+       60 fps. The bar owns its own geometry, so the browser must not help. */
+    overflow-anchor: none;
 }
+/* The document keeps a constant height: the bar loses --hdr-shrink while the
+   body gains exactly that much, so no scroll position is ever clamped. */
+body { padding-bottom: calc(var(--hdr-shrink) * var(--p)); }
 @supports (overflow: clip) {
     html, body { overflow-x: clip; }
 }
@@ -4344,13 +4351,21 @@ img, svg, video, canvas, iframe, table, pre { max-width: 100%; }
    instead of playing a fixed-duration animation. --wcol, --lift and
    --reserve are measured once per layout by measureHeaderActions(), because
    the compact width depends on the label text of the current language. */
-header {
+:root {
     --p: 0;
+    --pl: 0;           /* lift progress: stays 0 until the row has shrunk a bit */
     --wcol: 190px;     /* compact width of both buttons + gap */
     --lift: 0px;       /* how far the row rises to centre on the status chip */
     --reserve: 200px;  /* keep this much of the status line free */
-    max-width: 100%;
+    --hdr-shrink: 62px; /* 48px button row + 14px gap under the status line */
 }
+header { max-width: 100%; }
+
+/* The card closes up under the status line as it compresses, so at rest it hugs
+   the content with the same gap it keeps on the left and right. */
+.header-status-row { margin-bottom: calc(14px * (1 - var(--p))); }
+header { padding-bottom: calc(16px + 2px * var(--p)); }
+@media (max-width: 380px) { header { padding-bottom: 14px; } }
 
 .status-cluster {
     flex: 1 1 auto;
@@ -4374,7 +4389,7 @@ header {
     gap: calc(10px - 4px * var(--p));
     margin-bottom: 0;
     overflow: visible;
-    transform: translateY(calc(-1 * var(--lift) * var(--p)));
+    transform: translateY(calc(-1 * var(--lift) * var(--pl)));
     z-index: 2;
 }
 
@@ -4430,5 +4445,9 @@ header.hdr-measure .control-actions.header-control-actions .btn {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    opacity: calc(0.72 - 0.72 * var(--p));
+    opacity: calc(0.72 - 1.7 * var(--p));
+    /* It is invisible long before this, but it must also stop taking room:
+       a hidden line would keep the card's bottom padding at double size. */
+    max-height: calc(24px * (1 - var(--p)));
+    margin-top: calc(4px * (1 - var(--p)));
 }

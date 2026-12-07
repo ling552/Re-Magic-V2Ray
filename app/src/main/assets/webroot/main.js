@@ -4505,7 +4505,7 @@ function switchTab(tabId, evt) {
 // the Settings item highlighted and show a back arrow to the hub.
 const SETTINGS_SUBTABS = new Set([
     'tab-settings', 'tab-network', 'tab-routing', 'tab-hosts',
-    'tab-exclude', 'tab-access', 'tab-traffic',
+    'tab-exclude', 'tab-access', 'tab-log',
     'tab-appsettings', 'tab-about'
 ]);
 
@@ -4517,7 +4517,7 @@ const PAGE_BACK_TARGET = {
     'tab-hosts': 'tab-more',
     'tab-exclude': 'tab-more',
     'tab-access': 'tab-more',
-    'tab-traffic': 'tab-more',
+    'tab-log': 'tab-more',
     'tab-appsettings': 'tab-more',
     'tab-about': 'tab-more'
 };
@@ -9500,16 +9500,26 @@ window.checkDeepLink = checkDeepLink;
         return clamp01((y - 6) / 54);
     }
 
+    var curP = 0;
+
     function applyP(p) {
         if (!header) return;
-        header.style.setProperty('--p', p.toFixed(3));
+        var root = document.documentElement;
+        curP = p;
+        root.style.setProperty('--p', p.toFixed(3));
+        // The pair only starts rising once it has visibly shrunk, so it never
+        // slides across the hint text.
+        var pl = p <= 0.28 ? 0 : Math.min(1, (p - 0.28) / 0.72);
+        root.style.setProperty('--pl', pl.toFixed(3));
     }
 
     function measure() {
         if (!header || !actions || !slot || !badge) return;
+        var root = document.documentElement;
         // Read the compact metrics with the bar at rest, so a resize while the
         // page is scrolled still measures the expanded layout.
-        header.style.setProperty('--p', '0');
+        root.style.setProperty('--p', '0');
+        root.style.setProperty('--pl', '0');
         header.classList.add('hdr-measure');
 
         var maxW = 0;
@@ -9520,10 +9530,18 @@ window.checkDeepLink = checkDeepLink;
         var inner = header.getBoundingClientRect().width
                   - parseFloat(css.paddingLeft || '0')
                   - parseFloat(css.paddingRight || '0');
+        header.classList.remove('hdr-measure');
+
+        // Read the collapsed bar's own geometry instead of deriving it: the gap
+        // under the status line and the hint row both collapse, and guessing
+        // how much they contribute is what made the card keep a double gap.
+        root.style.setProperty('--p', '0');
+        var hExpanded = header.getBoundingClientRect().height;
+        root.style.setProperty('--p', '1');
         var slotTop = slot.getBoundingClientRect().top;
         var b = badge.getBoundingClientRect();
-
-        header.classList.remove('hdr-measure');
+        var hCollapsed = header.getBoundingClientRect().height;
+        root.style.setProperty('--p', '0');
 
         // Both buttons are forced to the same width by flex, so reserve twice
         // the wider label plus the gap.
@@ -9539,19 +9557,35 @@ window.checkDeepLink = checkDeepLink;
         var lift = slotTop - (b.top + b.height / 2 + 17);
         if (!(lift > 0)) lift = 0;
 
-        header.style.setProperty('--wcol', wcol + 'px');
-        header.style.setProperty('--reserve', (wcol + 10) + 'px');
-        header.style.setProperty('--lift', lift.toFixed(1) + 'px');
+        root.style.setProperty('--wcol', wcol + 'px');
+        root.style.setProperty('--reserve', (wcol + 10) + 'px');
+        root.style.setProperty('--lift', lift.toFixed(1) + 'px');
+        // The body grows by exactly what the bar loses, so the document height
+        // never changes and no scroll position is ever clamped.
+        root.style.setProperty('--hdr-shrink',
+            Math.max(0, Math.round(hExpanded - hCollapsed)) + 'px');
 
         applyP(scrollP());
     }
 
+    // Follow the target with a short low-pass. The target itself is now stable
+    // (no scroll anchoring, no clamped scroll range), so this only removes
+    // sub-pixel noise; it settles in a handful of frames.
+    function step() {
+        raf = 0;
+        var target = scrollP();
+        var d = target - curP;
+        if (Math.abs(d) < 0.004) {
+            applyP(target);
+            return;
+        }
+        applyP(curP + d * 0.45);
+        raf = requestAnimationFrame(step);
+    }
+
     function onScroll() {
         if (raf) return;
-        raf = requestAnimationFrame(function () {
-            raf = 0;
-            applyP(scrollP());
-        });
+        raf = requestAnimationFrame(step);
     }
 
     function init() {
