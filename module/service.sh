@@ -48,14 +48,49 @@ if [ -f "$DATADIR/config.base.json" ]; then
     rm -f "$DATADIR/config.base.json" "$DATADIR/excludelist.session.txt"
 fi
 
-# 4) Start the daemon. `service` forks and returns 0 once running; a non-zero
-#    exit is retried instead of leaving the device with no engine until reboot.
+# 4) Start the daemon. `service` forks and returns; its exit code alone says
+#    nothing about whether the daemon is really there, so every attempt is
+#    followed by a check for the control pipe it creates first thing.
+RT=/mnt/runtime/magicv2ray
+up() { [ -p "$RT/run/control.pipe" ]; }
+
+UP=0
 n=0
 while [ $n -lt 6 ]; do
     "$MODDIR/bin/xhuskydg_helper" service -m "$MODDIR" >>"$LOG" 2>&1
     RC=$?
     log "helper exited rc=$RC attempt=$((n+1))"
-    [ $RC -eq 0 ] && break
+    i=0
+    while [ $i -lt 20 ]; do
+        up && { UP=1; break; }
+        sleep 1; i=$((i+1))
+    done
+    [ "$UP" = 1 ] && break
+    # The daemon explains itself in service.log; without this the boot log only
+    # says "no pipe" and leaves the cause unreadable.
+    [ -f "$DATADIR/service.log" ] && tail -n 20 "$DATADIR/service.log" >>"$LOG" 2>/dev/null
     sleep 5
     n=$((n+1))
 done
+
+# 4b) The engine is not up: keep trying for ten minutes in the background, so a
+#     boot that is still settling (tun, netd tables, carrier data) does not end
+#     with a dead engine until the user opens the app. Detached: service.sh must
+#     not hold the root manager's boot loop for that long.
+if [ "$UP" != 1 ]; then
+    log "no control pipe after start attempts; watchdog started"
+    (
+        k=0
+        while [ $k -lt 30 ]; do
+            if up; then log "watchdog: service is up"; break; fi
+            if [ -x "$MODDIR/bin/xhuskydg_helper" ]; then
+                "$MODDIR/bin/xhuskydg_helper" service -m "$MODDIR" >>"$LOG" 2>&1
+                log "watchdog restart rc=$? attempt=$((k+1))"
+            fi
+            sleep 20
+            k=$((k+1))
+        done
+        up || log "watchdog gave up: engine still down"
+    ) </dev/null >/dev/null 2>&1 &
+fi
+log "start phase done (up=$UP)"

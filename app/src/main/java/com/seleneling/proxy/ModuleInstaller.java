@@ -13,6 +13,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -40,6 +41,14 @@ final class ModuleInstaller {
     static final String MODDIR = "/data/adb/modules/magic_v2ray";
     /** Where Magisk / KernelSU / APatch stage a module update that is applied at the next boot. */
     static final String UPDATE_DIR = "/data/adb/modules_update/magic_v2ray";
+    /**
+     * Fingerprint of the exact payload this build writes, kept inside the module directory.
+     * A root-manager flash replaces that directory wholesale and takes the file with it, so a
+     * module that looks complete can still be the one the zip put there. Without this marker
+     * the app compared versionCode and file hashes only, saw a module that "is already
+     * current", and skipped the reinstall the user expects after flashing.
+     */
+    static final String STAMP_NAME = "payload.sha";
     static final String DATADIR = "/data/adb/magic_v2ray";
     /** Runtime state of the root service (control pipe, log pipes); a plain directory, no extra mount. */
     static final String STUB_DIR = "/mnt/runtime/magicv2ray";
@@ -112,6 +121,7 @@ final class ModuleInstaller {
         } catch (IOException e) {
             Log.w(TAG, "cannot hash payload: " + e.getMessage());
         }
+        final String stamp = payloadStamp(expected);
 
         RootShell.Result probe = RootShell.run(
                 "M=" + RootShell.sq(MODDIR) + "\n"
@@ -124,6 +134,7 @@ final class ModuleInstaller {
                         + "   && [ -x \"$M/service.sh\" ] && [ -s \"$M/app.apk\" ]; then\n"
                         + "  :\n"
                         + "else echo MISSING; fi\n"
+                        + "[ -s \"$M/" + STAMP_NAME + "\" ] && echo \"STAMP=$(head -n 1 \"$M/" + STAMP_NAME + "\" | tr -d '\\r')\"\n"
                         + "{ [ -p " + STUB_DIR + "/run/control.pipe ] || [ -p " + LEGACY_STUB_DIR + "/run/control.pipe ]; } && echo SVC=1 || echo SVC=0\n"
                         + hashCheckScript(ctx, expected),
                 120_000);   // hashing the installed apk / geo files can take a while on slow storage
@@ -135,9 +146,11 @@ final class ModuleInstaller {
         boolean serviceUp = probe.out.contains("SVC=1");
         int installedVc = -1;
         String installedVer = "";
+        String installedStamp = "";
         for (String line : probe.out.split("\n")) {
             if (line.startsWith("VC=")) installedVc = parseInt(line.substring(3));
             else if (line.startsWith("VER=")) installedVer = line.substring(4).trim();
+            else if (line.startsWith("STAMP=")) installedStamp = line.substring(6).trim();
         }
 
         // Content check: every installed file must have the same SHA-256 as the bundled one.
@@ -151,13 +164,24 @@ final class ModuleInstaller {
                 ? diff.length() > 0
                 : !installedVer.equals(bundledVer);
 
+        // The stamp is only trustworthy when the hashes were too: without a working sha256
+        // tool every launch would look like a flash and reinstall in a loop.
+        boolean stampOk = !hashed || (stamp != null && stamp.equals(installedStamp));
+
         // A newer module than the app's bundle is never overwritten (no downgrade).
+        // A missing/different stamp means this directory was written by a root-manager flash:
+        // the files may look current while the module's own app.apk, module.prop and the
+        // stamp itself are whatever that zip shipped, so it is refreshed.
         boolean need = missing
+                || !stampOk
                 || installedVc < bundledVc
                 || (installedVc == bundledVc && contentDiffers);
         Log.i(TAG, "module installed vc=" + installedVc + " bundled vc=" + bundledVc
-                + " hashed=" + hashed + " missing=" + missing + " need=" + need
+                + " hashed=" + hashed + " missing=" + missing + " stamp=" + stampOk + " need=" + need
                 + (diff.length() > 0 ? " changed:" + diff : ""));
+        // One line per launch in the module's data dir: when a flash is followed by an
+        // unexpected "nothing to do", this is what says why.
+        logDecision(installedVc, bundledVc, hashed, missing, stampOk, need, diff.toString());
 
         // An installed module that predates dynamic updates (<= 175) cannot be stopped live,
         // so its replacement is staged for the root manager and applied by a reboot.
@@ -165,7 +189,7 @@ final class ModuleInstaller {
 
         if (need && legacy) {
             progress.step(R.string.setup_installing);
-            String err = install(ctx, UPDATE_DIR, true);
+            String err = install(ctx, UPDATE_DIR, true, stamp);
             if (err != null) return new Outcome(Status.FAILED, err, false, false);
             return new Outcome(Status.OK, "", true, true);
         }
@@ -173,7 +197,7 @@ final class ModuleInstaller {
         boolean installed = false;
         if (need) {
             progress.step(R.string.setup_installing);
-            String err = install(ctx, MODDIR, false);
+            String err = install(ctx, MODDIR, false, stamp);
             if (err != null) return new Outcome(Status.FAILED, err, false, false);
             installed = true;
         }
@@ -201,7 +225,7 @@ final class ModuleInstaller {
      * the live module is flagged with "update" so the root manager swaps it in at boot.
      * Returns an error text or null.
      */
-    private static String install(Context ctx, String target, boolean stageForReboot) {
+    private static String install(Context ctx, String target, boolean stageForReboot, String stamp) {
         File stage = new File(ctx.getCacheDir(), "mv_stage");
         deleteRecursive(stage);
         try {
@@ -215,6 +239,11 @@ final class ModuleInstaller {
                             + " (supported ABIs: arm64-v8a, armeabi-v7a, x86_64, x86)";
                 }
                 copyFile(src, new File(stage, b[1]));
+            }
+            if (stamp != null) {
+                try (OutputStream out = new FileOutputStream(new File(stage, STAMP_NAME))) {
+                    out.write((stamp + "\n").getBytes(StandardCharsets.UTF_8));
+                }
             }
         } catch (IOException e) {
             deleteRecursive(stage);
@@ -251,6 +280,9 @@ final class ModuleInstaller {
                         + "put app.apk 0644 \"$APK\" || fail app.apk\n"
                         // module.prop last: a half-written install never looks complete.
                         + "put module.prop 0644 || fail module.prop\n"
+                        // Written last: a module that half-installed carries no stamp, so the
+                        // next launch installs again instead of trusting it.
+                        + (stamp != null ? "put " + STAMP_NAME + " 0644 || fail " + STAMP_NAME + "\n" : "")
                         // Old zip installs shipped a webroot; the UI is the app now.
                         + "rm -rf \"$MOD/webroot\" \"$MOD/remove\"\n"
                         // proxy_control.sh is gone: `xhuskydg_helper proxy_control` replaced it
@@ -364,6 +396,44 @@ final class ModuleInstaller {
         }
         sb.append("else echo HASHER=0; fi\n");
         return sb.toString();
+    }
+
+    /** SHA-256 over "path=hash" lines in path order: one value for the whole payload. */
+    private static String payloadStamp(Map<String, String> expected) {
+        if (expected == null) return null;
+        StringBuilder sb = new StringBuilder();
+        for (String k : new TreeSet<>(expected.keySet())) {
+            sb.append(k).append('=').append(expected.get(k)).append('\n');
+        }
+        try {
+            return sha256(new java.io.ByteArrayInputStream(sb.toString().getBytes(StandardCharsets.UTF_8)));
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Appends the decision to {@code $DATADIR/install.log} (rotated once at 32 KB). Best effort:
+     * a diagnostic line must never make the install fail.
+     */
+    private static void logDecision(int installedVc, int bundledVc, boolean hashed, boolean missing,
+                                    boolean stampOk, boolean need, String diff) {
+        String line = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+                .format(new java.util.Date())
+                + " installed=" + installedVc + " bundled=" + bundledVc
+                + " hashed=" + (hashed ? 1 : 0) + " missing=" + (missing ? 1 : 0)
+                + " stamp=" + (stampOk ? 1 : 0) + " need=" + (need ? 1 : 0)
+                + (diff.isEmpty() ? "" : " changed:" + diff);
+        try {
+            RootShell.run(
+                    "L=" + RootShell.sq(DATADIR + "/install.log") + "\n"
+                            + "S=$(wc -c <\"$L\" 2>/dev/null)\n"
+                            + "[ \"${S:-0}\" -gt 32768 ] && mv -f \"$L\" \"$L.1\" 2>/dev/null\n"
+                            + "echo " + RootShell.sq(line) + " >>\"$L\"\n"
+                            + "exit 0\n",
+                    15_000);
+        } catch (RuntimeException ignored) {
+        }
     }
 
     private static String sha256Entry(ZipFile zf, String name) throws IOException {

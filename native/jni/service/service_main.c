@@ -137,12 +137,28 @@ static void *boot_thread(void *arg)
         chmod("/dev/net/tun", 0600);
     }
 
-    /* Resume only if the user left the engine running. */
+    /* Resume only if the user left the engine running. A single `start` was not enough after
+     * a reboot: the tun can still be missing, the tunnel device can carry the previous boot's
+     * state, and the routing tables can be published a moment after the boot broadcast. The
+     * command was written into the queue and then forgotten - when it failed nothing tried
+     * again and the device came up with the engine down until the user opened the app. */
     struct stat st;
     if (stat(DATADIR "/" CONFIG_NAME, &st) == 0 && st.st_size > 0 && u_exists(ENABLED_FLAG)) {
         log_msg("restoring previous session");
-        control_submit("start");
-        control_submit("wait");
+        int up = 0;
+        for (int i = 0; i < 6; i++) {
+            control_submit("start");
+            for (int w = 0; w < 40 && !proc_running("xray"); w++) usleep(250 * 1000);
+            if (proc_running("xray")) { up = 1; break; }
+            log_msg("resume attempt %d did not bring xray up; retrying", i + 1);
+            sleep(5);
+        }
+        if (up) log_msg("previous session resumed");
+        else   log_msg("resume failed after retries: engine stays stopped until the app starts it");
+    } else {
+        log_msg("nothing to resume (config=%s enabled=%s)",
+                (stat(DATADIR "/" CONFIG_NAME, &st) == 0 && st.st_size > 0) ? "yes" : "no",
+                u_exists(ENABLED_FLAG) ? "yes" : "no");
     }
     log_msg("boot sequence complete");
     return NULL;

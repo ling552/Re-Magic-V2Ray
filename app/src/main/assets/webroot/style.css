@@ -4332,9 +4332,22 @@ html, body {
        60 fps. The bar owns its own geometry, so the browser must not help. */
     overflow-anchor: none;
 }
-/* The document keeps a constant height: the bar loses --hdr-shrink while the
-   body gains exactly that much, so no scroll position is ever clamped. */
-body { padding-bottom: calc(var(--hdr-shrink) * var(--p)); }
+/* The document keeps a constant height: the bar loses --hdr-shrink while this
+   spacer at the end of the flow gains exactly that much, so the page's travel
+   never changes and no scroll position is ever clamped.
+   It is a spacer, not body padding: body already carries a fixed padding for
+   the bottom bar, and a padding-bottom here would be overridden by that rule
+   (the document then shrank with the card, which is what made the bar vibrate
+   and slam to its compact state instead of following the finger). */
+.hdr-shrink-spacer {
+    display: block;
+    width: 1px;
+    /* --pq, not --p: the card only gives height up in stage 2. Multiplying by
+       --p made the spacer grow during stage 1, where the card does not shrink
+       yet, so the page got taller and the travel drifted while scrolling. */
+    height: calc(var(--hdr-shrink) * var(--pq));
+    pointer-events: none;
+}
 @supports (overflow: clip) {
     html, body { overflow-x: clip; }
 }
@@ -4352,31 +4365,34 @@ img, svg, video, canvas, iframe, table, pre { max-width: 100%; }
    --reserve are measured once per layout by measureHeaderActions(), because
    the compact width depends on the label text of the current language. */
 :root {
-    --p: 0;
-    --pl: 0;           /* lift progress: stays 0 until the row has shrunk a bit */
+    --p: 0;            /* scroll progress of the page: 0 at the top, 1 at its bottom */
+    --ps: 0;           /* stage 1: the pair shrinks on its own row, to compact size */
+    --pq: 0;           /* stage 2: that row closes and the pair rises onto the status line */
     --wcol: 190px;     /* compact width of both buttons + gap */
     --lift: 0px;       /* how far the row rises to centre on the status chip */
     --reserve: 200px;  /* keep this much of the status line free */
-    --hdr-shrink: 62px; /* 48px button row + 14px gap under the status line */
+    --hdr-shrink: 62px; /* what the card gives up between rest and compact */
 }
 header { max-width: 100%; }
 
-/* The card closes up under the status line as it compresses, so at rest it hugs
-   the content with the same gap it keeps on the left and right. */
-.header-status-row { margin-bottom: calc(14px * (1 - var(--p))); }
-header { padding-bottom: calc(16px + 2px * var(--p)); }
+/* Two stages, because the pair cannot climb while it is still wide: it would
+   be drawn across the status chip. It first shrinks in its own row (--ps),
+   then that row closes and it rises beside the chip (--pq). */
+.header-status-row { margin-bottom: calc(14px * (1 - var(--pq))); }
+header { padding-bottom: calc(16px + 2px * var(--pq)); }
 @media (max-width: 380px) { header { padding-bottom: 14px; } }
 
 .status-cluster {
     flex: 1 1 auto;
     min-width: 0;
-    padding-right: calc(var(--reserve) * var(--p));
+    /* The chip only yields room while the pair is actually on its way up. */
+    padding-right: calc(var(--reserve) * var(--pq));
 }
 
 /* The slot keeps the buttons' place in the flow and closes as they leave it. */
 .header-actions-slot {
     position: relative;
-    height: calc(48px * (1 - var(--p)));
+    height: calc(48px * (1 - var(--pq)));
 }
 
 .control-actions.header-control-actions {
@@ -4384,12 +4400,12 @@ header { padding-bottom: calc(16px + 2px * var(--p)); }
     left: auto;
     right: 0;
     bottom: 0;
-    width: calc(100% - (100% - var(--wcol)) * var(--p));
-    height: calc(48px - 14px * var(--p));
-    gap: calc(10px - 4px * var(--p));
+    width: calc(100% - (100% - var(--wcol)) * var(--ps));
+    height: calc(48px - 14px * var(--ps));
+    gap: calc(10px - 4px * var(--ps));
     margin-bottom: 0;
     overflow: visible;
-    transform: translateY(calc(-1 * var(--lift) * var(--pl)));
+    transform: translateY(calc(-1 * var(--lift) * var(--pq)));
     z-index: 2;
 }
 
@@ -4398,9 +4414,9 @@ header { padding-bottom: calc(16px + 2px * var(--p)); }
     min-width: 0;
     min-height: 0;
     height: 100%;
-    padding: 0 calc(18px - 9px * var(--p));
-    font-size: calc(14.5px - 3px * var(--p));
-    border-radius: calc(18px - 3px * var(--p));
+    padding: 0 calc(18px - 9px * var(--ps));
+    font-size: calc(14.5px - 3px * var(--ps));
+    border-radius: calc(18px - 3px * var(--ps));
     line-height: 1.15;
     white-space: nowrap;
     overflow: hidden;
@@ -4439,15 +4455,23 @@ header.hdr-measure .control-actions.header-control-actions .btn {
     border-radius: 15px;
 }
 
+/* Compact and running: the chip is the node it is on. "Status: RUNNING" is
+   exactly the width the two buttons need once they share this line, and a
+   truncated "Status: RUNN..." says neither the state nor the node. The dot and
+   the node name stay; a stopped engine keeps its word, because that is the
+   state the user must be able to read. */
+html.hdr-compact .status-badge.active .status-text { display: none; }
+html.hdr-compact .status-badge.active .status-node::before { display: none; }
+html.hdr-compact .status-badge.active .status-node { opacity: .95; font-weight: 600; }
+html.hdr-compact .status-badge.active { letter-spacing: 0; }
+
 /* The hint under the status chip is one line, clipped, and fades away as the
    bar compresses. Wrapping it would grow the bar the moment it collapsed. */
 #status-ip {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    opacity: calc(0.72 - 1.7 * var(--p));
-    /* It is invisible long before this, but it must also stop taking room:
-       a hidden line would keep the card's bottom padding at double size. */
-    max-height: calc(24px * (1 - var(--p)));
-    margin-top: calc(4px * (1 - var(--p)));
+    opacity: calc(0.72 - 1.7 * var(--pq));
+    max-height: calc(24px * (1 - var(--pq)));
+    margin-top: calc(4px * (1 - var(--pq)));
 }

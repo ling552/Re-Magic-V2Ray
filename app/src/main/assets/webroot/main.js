@@ -558,7 +558,39 @@ function _getOutboundResolverSpec() {
     return out;
 }
 
-async function finalizeConfigDns(configStr) {
+// ===== Socket acceleration =================================================
+// Two socket options that cost nothing and are safe on any server: TCP Fast
+// Open takes one RTT off every connect (a phone closes idle connections all the
+// time, so a page load pays it again and again), and a keepalive keeps the NAT
+// mapping alive across a Wi-Fi/cellular handover, which otherwise shows up as a
+// download that stalls until something reconnects. Only fields nobody set are
+// filled in: a user's own sockopt, or a protocol that needs a specific value,
+// always wins. Professional mode is not touched at all - that config is the
+// user's text and is written verbatim.
+function applySocketAcceleration(configStr) {
+    try {
+        const cfg = JSON.parse(configStr);
+        const outs = Array.isArray(cfg.outbounds) ? cfg.outbounds : [];
+        let any = false;
+        outs.forEach(o => {
+            if (!o || typeof o !== 'object') return;
+            if (o.protocol === 'blackhole' || o.protocol === 'dns') return;
+            if (!o.streamSettings || typeof o.streamSettings !== 'object') return;
+            const so = o.streamSettings.sockopt = o.streamSettings.sockopt || {};
+            if (so.tcpFastOpen === undefined) so.tcpFastOpen = true;
+            if (so.tcpKeepAliveInterval === undefined) so.tcpKeepAliveInterval = 15;
+            if (so.tcpKeepAliveIdle === undefined) so.tcpKeepAliveIdle = 45;
+            any = true;
+        });
+        return any ? JSON.stringify(cfg) : configStr;
+    } catch (e) {
+        console.warn('[sockopt] acceleration skipped, config left unchanged', e);
+        return configStr;
+    }
+}
+
+async function finalizeConfigDns(inputStr) {
+    const configStr = applySocketAcceleration(inputStr);
     const hostKeys = s => { try { const c = JSON.parse(s); return Object.keys((c.dns && c.dns.hosts) || {}); } catch (e) { return []; } };
     try {
         const k0 = hostKeys(configStr);
@@ -4618,6 +4650,11 @@ function _switchTabNow(tabId, evt) {
     if (tabId === 'tab-about') {
         onAboutTabOpened();
     }
+
+    // The new tab brings its own height: re-read how far this page can scroll,
+    // so the bar is where that page puts it even when the scroll position did
+    // not change.
+    if (typeof window.mvHeaderResync === 'function') requestAnimationFrame(window.mvHeaderResync);
 }
 
 // ===== About tab =====
@@ -9495,23 +9532,62 @@ window.checkDeepLink = checkDeepLink;
 
     function clamp01(v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
 
-    function scrollP() {
-        var y = window.pageYOffset || document.documentElement.scrollTop || 0;
-        return clamp01((y - 6) / 54);
+    // How far the page can actually travel. The card's shrink is handed to the
+    // body as padding while the header loses exactly the same amount, so this
+    // number does not move while the bar compresses: it is the page's real
+    // room, not a guess at how far the finger went.
+    function scrollSpan() {
+        var d = document.documentElement;
+        var span = (d.scrollHeight || 0) - (d.clientHeight || 0);
+        if (!(span > 0) && document.body) {
+            span = (document.body.scrollHeight || 0) - (d.clientHeight || 0);
+        }
+        return span > 0 ? span : 0;
     }
 
-    var curP = 0;
+    // One pixel of the page's own travel = one unit of the compression, so the
+    // pair lands on the status line exactly when the page reaches its bottom,
+    // however long that page is. A page with nothing to scroll never moves it.
+    function scrollP() {
+        var span = scrollSpan();
+        if (span <= 0) return 0;
+        var y = window.pageYOffset || document.documentElement.scrollTop || 0;
+        if (atBottom(y, span)) return 1;
+        return clamp01(y / span);
+    }
+
+    var curP = 0, compact = false;
+
+    // Once the pair sits on the status line, the chip stops spelling out
+    // "Status: RUNNING": the buttons own the right half of that line and the
+    // only thing worth reading there is the node it is on. A stopped engine
+    // keeps its word, that is the state the user has to see.
+    function setCompact(on) {
+        if (on === compact) return;
+        compact = on;
+        document.documentElement.classList.toggle('hdr-compact', on);
+    }
+
+    // Stage split: the pair shrinks first (--ps) and only starts up once it is
+    // compact (--pq). Rising while still wide drew it across the status chip.
+    var SHRINK_UNTIL = 0.55, CLIMB_FROM = 0.55;
 
     function applyP(p) {
         if (!header) return;
         var root = document.documentElement;
         curP = p;
         root.style.setProperty('--p', p.toFixed(3));
-        // The pair only starts rising once it has visibly shrunk, so it never
-        // slides across the hint text.
-        var pl = p <= 0.28 ? 0 : Math.min(1, (p - 0.28) / 0.72);
-        root.style.setProperty('--pl', pl.toFixed(3));
+        var ps = Math.min(1, p / SHRINK_UNTIL);
+        var pq = p <= CLIMB_FROM ? 0 : Math.min(1, (p - CLIMB_FROM) / (1 - CLIMB_FROM));
+        root.style.setProperty('--ps', ps.toFixed(3));
+        root.style.setProperty('--pq', pq.toFixed(3));
+        setCompact(p >= 0.62);
     }
+
+    // A page scrolled to its bottom is fully compact, whatever a fractional
+    // layout height says about the last pixel. Otherwise the pair can stop a
+    // hair short of the status line.
+    function atBottom(y, span) { return span > 0 && y >= span - 3; }
 
     function measure() {
         if (!header || !actions || !slot || !badge) return;
@@ -9519,7 +9595,8 @@ window.checkDeepLink = checkDeepLink;
         // Read the compact metrics with the bar at rest, so a resize while the
         // page is scrolled still measures the expanded layout.
         root.style.setProperty('--p', '0');
-        root.style.setProperty('--pl', '0');
+        root.style.setProperty('--ps', '0');
+        root.style.setProperty('--pq', '0');
         header.classList.add('hdr-measure');
 
         var maxW = 0;
@@ -9538,9 +9615,19 @@ window.checkDeepLink = checkDeepLink;
         root.style.setProperty('--p', '0');
         var hExpanded = header.getBoundingClientRect().height;
         root.style.setProperty('--p', '1');
+        root.style.setProperty('--ps', '1');
+        root.style.setProperty('--pq', '1');
+        // Measure the bar in the state it actually ends in: the chip may drop
+        // its word once compact, and a height read without that would make the
+        // body compensation (--hdr-shrink) too small.
+        var wasCompact = compact;
+        setCompact(true);
         var slotTop = slot.getBoundingClientRect().top;
         var b = badge.getBoundingClientRect();
         var hCollapsed = header.getBoundingClientRect().height;
+        setCompact(wasCompact);
+        root.style.setProperty('--pq', '0');
+        root.style.setProperty('--ps', '0');
         root.style.setProperty('--p', '0');
 
         // Both buttons are forced to the same width by flex, so reserve twice
@@ -9560,10 +9647,12 @@ window.checkDeepLink = checkDeepLink;
         root.style.setProperty('--wcol', wcol + 'px');
         root.style.setProperty('--reserve', (wcol + 10) + 'px');
         root.style.setProperty('--lift', lift.toFixed(1) + 'px');
-        // The body grows by exactly what the bar loses, so the document height
-        // never changes and no scroll position is ever clamped.
+        // The spacer grows by exactly what the bar loses, so the document height
+        // never shrinks and no scroll position is ever clamped. Rounded up: a
+        // spacer one pixel too tall only moves the page, one too short clamps
+        // the scroll and starts the feedback that made the bar vibrate.
         root.style.setProperty('--hdr-shrink',
-            Math.max(0, Math.round(hExpanded - hCollapsed)) + 'px');
+            Math.max(0, Math.ceil(hExpanded - hCollapsed)) + 'px');
 
         applyP(scrollP());
     }
@@ -9575,11 +9664,11 @@ window.checkDeepLink = checkDeepLink;
         raf = 0;
         var target = scrollP();
         var d = target - curP;
-        if (Math.abs(d) < 0.004) {
-            applyP(target);
+        if (Math.abs(d) < 0.0015) {
+            if (target !== curP) applyP(target);
             return;
         }
-        applyP(curP + d * 0.45);
+        applyP(curP + d * 0.55);
         raf = requestAnimationFrame(step);
     }
 
@@ -9595,6 +9684,14 @@ window.checkDeepLink = checkDeepLink;
         badge = document.getElementById('service-status');
         if (!header || !slot || !actions || !badge) return;
         btns = actions.querySelectorAll('.btn');
+        // One spacer at the end of the flow carries the height the card gives
+        // up, so the page keeps its travel as the bar compresses.
+        if (!document.querySelector('.hdr-shrink-spacer')) {
+            var sp = document.createElement('div');
+            sp.className = 'hdr-shrink-spacer';
+            sp.setAttribute('aria-hidden', 'true');
+            document.body.appendChild(sp);
+        }
         measure();
         window.addEventListener('scroll', onScroll, { passive: true });
         window.addEventListener('resize', function () {
@@ -9605,6 +9702,11 @@ window.checkDeepLink = checkDeepLink;
         if (document.fonts && document.fonts.ready) document.fonts.ready.then(measure);
     }
 
+    // Every tab has its own height, so the compression has to be re-read after
+    // the page swaps content under a scroll position that did not move.
+    window.mvHeaderResync = function () {
+        applyP(scrollP());
+    };
     window.mvHeaderMeasure = measure;
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
