@@ -490,6 +490,18 @@ public class MainActivity extends Activity {
         s.setSupportMultipleWindows(false);
         s.setGeolocationEnabled(false);
         s.setTextZoom(100);
+        // The board is a fixed-width sheet: it must never pan sideways or zoom.
+        // The page also sets maximum-scale/user-scalable and touch-action, but
+        // some WebView builds ignore the meta tag, so pin it here too.
+        s.setSupportZoom(false);
+        s.setBuiltInZoomControls(false);
+        s.setDisplayZoomControls(false);
+        s.setUseWideViewPort(false);
+        s.setLoadWithOverviewMode(false);
+
+        w.setHorizontalScrollBarEnabled(false);
+        w.setVerticalScrollBarEnabled(true);
+        w.setOverScrollMode(View.OVER_SCROLL_NEVER);
 
         w.addJavascriptInterface(new KsuBridge(this, w), "ksu");
         w.setWebViewClient(new HostClient());

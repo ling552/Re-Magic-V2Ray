@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>Re Magic V2Ray Control Board</title>
     <link rel="stylesheet" href="style.css">
     <script src="theme.js"></script>
@@ -20,17 +20,22 @@
                 </div>
             </div>
             <div class="header-top-row header-status-row">
-              <div style="flex: 1; min-width: 0;">
-                <div class="status-badge" id="service-status" role="button" tabindex="0"
-                        onclick="openProxyInfo()"
-                        onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openProxyInfo();}">Status: Checking...</div>
-                <div class="status-ip" id="status-ip" data-i18n="status_ip_hint">Tap the status to check</div>
-              </div>
+                <div class="status-cluster">
+                    <div class="status-badge" id="service-status" role="button" tabindex="0"
+                            onclick="openProxyInfo()"
+                            onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openProxyInfo();}">Status: Checking...</div>
+                    <div class="status-ip" id="status-ip" data-i18n="status_ip_hint">Tap the status to check</div>
+                </div>
             </div>
-            <section class="control-actions header-control-actions">
-                <button class="btn btn-start" onclick="toggleService('start')" data-i18n="btn_start">Start Engine</button>
-                <button class="btn btn-stop" onclick="toggleService('stop')" data-i18n="btn_stop">Stop Engine</button>
-            </section>
+            <!-- The engine buttons own a full-width row at the top of the page and
+                 collapse onto the status line as it scrolls away (see the
+                 "Collapsing header actions" block in style.css). -->
+            <div class="header-actions-slot">
+                <section class="control-actions header-control-actions" id="header-control-actions">
+                    <button class="btn btn-start" onclick="toggleService('start')" data-i18n="btn_start">Start Engine</button>
+                    <button class="btn btn-stop" onclick="toggleService('stop')" data-i18n="btn_stop">Stop Engine</button>
+                </section>
+            </div>
         </header>
 
         <div id="tab-dashboard" class="tab-content active">

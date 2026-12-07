@@ -28,6 +28,9 @@ function applyI18n() {
     // "auto" stays selected while no language has been chosen explicitly.
     if (select) select.value = advSettings.lang ? currentLang : 'auto';
     document.documentElement.lang = ({ 'zh': 'zh-CN', 'zh-tw': 'zh-TW' })[currentLang] || currentLang;
+    // The compact engine buttons are sized from their label text, so a language
+    // switch changes how much room they need on the status line.
+    if (typeof window.mvHeaderMeasure === 'function') window.mvHeaderMeasure();
 }
 
 // Maps the system / WebView locale list (navigator.languages, most preferred
@@ -9477,3 +9480,99 @@ async function checkDeepLink() {
     importFromText(url);
 }
 window.checkDeepLink = checkDeepLink;
+
+
+// ---- Collapsing header actions -------------------------------------------
+// The two engine buttons hold their own full-width row at the top of the page.
+// Once the user scrolls they shrink and rise onto the status line; the row they
+// leave behind closes up. Everything is a function of --p (0..1), which this
+// listener writes on every scroll frame, so the motion follows the finger.
+// The three geometry values are measured, not guessed: the compact width
+// depends on the label text of the current language.
+(function () {
+    var header = null, slot = null, actions = null, badge = null, btns = null;
+    var raf = 0, resizeTimer = 0;
+
+    function clamp01(v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
+
+    function scrollP() {
+        var y = window.pageYOffset || document.documentElement.scrollTop || 0;
+        return clamp01((y - 6) / 54);
+    }
+
+    function applyP(p) {
+        if (!header) return;
+        header.style.setProperty('--p', p.toFixed(3));
+    }
+
+    function measure() {
+        if (!header || !actions || !slot || !badge) return;
+        // Read the compact metrics with the bar at rest, so a resize while the
+        // page is scrolled still measures the expanded layout.
+        header.style.setProperty('--p', '0');
+        header.classList.add('hdr-measure');
+
+        var maxW = 0;
+        for (var i = 0; i < btns.length; i++) {
+            maxW = Math.max(maxW, btns[i].getBoundingClientRect().width);
+        }
+        var css = getComputedStyle(header);
+        var inner = header.getBoundingClientRect().width
+                  - parseFloat(css.paddingLeft || '0')
+                  - parseFloat(css.paddingRight || '0');
+        var slotTop = slot.getBoundingClientRect().top;
+        var b = badge.getBoundingClientRect();
+
+        header.classList.remove('hdr-measure');
+
+        // Both buttons are forced to the same width by flex, so reserve twice
+        // the wider label plus the gap.
+        var wcol = Math.ceil(maxW) * 2 + 6;
+        // Never let the pair eat the status line: it may take at most 58% of
+        // the bar, which keeps the status text readable down to 320dp.
+        var cap = Math.floor(inner * 0.58);
+        if (cap < 120) cap = Math.max(96, Math.floor(inner * 0.62));
+        if (wcol > cap) wcol = cap;
+
+        // Vertical travel that puts the compressed pair's centre on the status
+        // chip's centre. 17 = half of the 34px compact height.
+        var lift = slotTop - (b.top + b.height / 2 + 17);
+        if (!(lift > 0)) lift = 0;
+
+        header.style.setProperty('--wcol', wcol + 'px');
+        header.style.setProperty('--reserve', (wcol + 10) + 'px');
+        header.style.setProperty('--lift', lift.toFixed(1) + 'px');
+
+        applyP(scrollP());
+    }
+
+    function onScroll() {
+        if (raf) return;
+        raf = requestAnimationFrame(function () {
+            raf = 0;
+            applyP(scrollP());
+        });
+    }
+
+    function init() {
+        header = document.querySelector('.container > header');
+        slot = document.querySelector('.header-actions-slot');
+        actions = document.getElementById('header-control-actions');
+        badge = document.getElementById('service-status');
+        if (!header || !slot || !actions || !badge) return;
+        btns = actions.querySelectorAll('.btn');
+        measure();
+        window.addEventListener('scroll', onScroll, { passive: true });
+        window.addEventListener('resize', function () {
+            clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(measure, 120);
+        });
+        window.addEventListener('orientationchange', function () { setTimeout(measure, 300); });
+        if (document.fonts && document.fonts.ready) document.fonts.ready.then(measure);
+    }
+
+    window.mvHeaderMeasure = measure;
+
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+    else init();
+})();

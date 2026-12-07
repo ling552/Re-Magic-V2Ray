@@ -4316,3 +4316,119 @@ textarea { border-radius: 20px !important; }
     box-shadow: 0 18px 48px rgba(0,0,0,.34), inset 0 1px 0 var(--mv-glass-highlight);
 }
 .mv-popup button { white-space: normal; }
+
+/* ===== Viewport hardening =================================================
+   The board is a sheet, not a canvas: no horizontal panning, no pinch zoom,
+   no sideways overscroll. Zoom is also disabled on the WebView side
+   (MainActivity.configureWebView) because some Android builds ignore
+   user-scalable=no in the viewport meta. */
+html, body {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: hidden;
+    overscroll-behavior-x: none;
+}
+@supports (overflow: clip) {
+    html, body { overflow-x: clip; }
+}
+body { touch-action: pan-y; }
+img, svg, video, canvas, iframe, table, pre { max-width: 100%; }
+
+/* ===== Collapsing header actions ==========================================
+   At rest the two engine buttons hold their own full-width row. As the page
+   scrolls they shrink and rise onto the status line, ending as a compact
+   pair on its right, and the row they leave behind closes up.
+
+   --p is the only state variable (0 at rest, 1 fully compressed); the scroll
+   listener in main.js writes it every frame, so the motion tracks the finger
+   instead of playing a fixed-duration animation. --wcol, --lift and
+   --reserve are measured once per layout by measureHeaderActions(), because
+   the compact width depends on the label text of the current language. */
+header {
+    --p: 0;
+    --wcol: 190px;     /* compact width of both buttons + gap */
+    --lift: 0px;       /* how far the row rises to centre on the status chip */
+    --reserve: 200px;  /* keep this much of the status line free */
+    max-width: 100%;
+}
+
+.status-cluster {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding-right: calc(var(--reserve) * var(--p));
+}
+
+/* The slot keeps the buttons' place in the flow and closes as they leave it. */
+.header-actions-slot {
+    position: relative;
+    height: calc(48px * (1 - var(--p)));
+}
+
+.control-actions.header-control-actions {
+    position: absolute;
+    left: auto;
+    right: 0;
+    bottom: 0;
+    width: calc(100% - (100% - var(--wcol)) * var(--p));
+    height: calc(48px - 14px * var(--p));
+    gap: calc(10px - 4px * var(--p));
+    margin-bottom: 0;
+    overflow: visible;
+    transform: translateY(calc(-1 * var(--lift) * var(--p)));
+    z-index: 2;
+}
+
+.control-actions.header-control-actions .btn {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    padding: 0 calc(18px - 9px * var(--p));
+    font-size: calc(14.5px - 3px * var(--p));
+    border-radius: calc(18px - 3px * var(--p));
+    line-height: 1.15;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    box-sizing: border-box;
+}
+
+/* These four are driven per scroll frame, so they must not lag behind the
+   finger: .btn carries a global `transition: all .2s` that would otherwise
+   smear the size change (and make a measurement read the old value). */
+.control-actions.header-control-actions,
+.header-actions-slot,
+.status-cluster,
+.control-actions.header-control-actions .btn {
+    transition: none;
+}
+
+/* Measurement pass: paint the compact metrics in place, content-sized, so
+   measureHeaderActions() can read the real width for this language. */
+header.hdr-measure .header-actions-slot { height: auto; }
+header.hdr-measure .status-cluster { padding-right: 0; }
+header.hdr-measure .control-actions.header-control-actions {
+    position: static;
+    width: auto;
+    height: auto;
+    gap: 6px;
+    transform: none;
+}
+header.hdr-measure .control-actions.header-control-actions .btn {
+    transition: none;
+    flex: 0 0 auto;
+    height: 34px;
+    min-height: 34px;
+    padding: 0 9px;
+    font-size: 11.5px;
+    border-radius: 15px;
+}
+
+/* The hint under the status chip is one line, clipped, and fades away as the
+   bar compresses. Wrapping it would grow the bar the moment it collapsed. */
+#status-ip {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    opacity: calc(0.72 - 0.72 * var(--p));
+}
