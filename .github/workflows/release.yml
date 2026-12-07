@@ -125,10 +125,35 @@ jobs:
           echo "SIGNER_SHA256=$first" >> "$GITHUB_ENV"
           echo "signer: $first"
 
+      # An APK is already a flashable module: same zip, same entries at the root.
+      # Magisk's installer picker only offers .zip, though, so the universal build
+      # also ships under that name instead of asking for a manual rename.
+      - name: Package the module zip for Magisk
+        run: |
+          set -euo pipefail
+          cd dist
+          src=$(ls *-universal.apk)
+          zip="${src%.apk}.zip"
+          cp -f "$src" "$zip"
+          listing=$(unzip -l "$zip")
+          for need in META-INF/com/google/android/update-binary META-INF/com/google/android/updater-script \
+                      customize.sh module.prop service.sh uninstall.sh action.sh \
+                      bin/geoip.dat bin/geosite.dat AndroidManifest.xml; do
+            grep -q " ${need}\$" <<<"$listing" || { echo "::error::$zip is missing ${need}"; exit 1; }
+          done
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            for lib in libxray.so libxhuskydg_helper.so libbusybox.so; do
+              grep -q " lib/${abi}/${lib}\$" <<<"$listing" || { echo "::error::$zip is missing lib/${abi}/${lib}"; exit 1; }
+            done
+          done
+          cmp -s "$src" "$zip" || { echo "::error::$zip is not the built APK"; exit 1; }
+          echo "module zip: $zip"
+          echo "  $(stat -c%s "$zip") bytes, $(grep -c '' <<<"$listing") entries listed"
+
       - name: Checksums
         run: |
           cd dist
-          sha256sum *.apk | tee SHA256SUMS.txt
+          sha256sum *.apk *.zip | tee SHA256SUMS.txt
           ls -l
 
       # 大版本.正式版本.测试版本 — the third number is the test counter, so a
@@ -144,11 +169,17 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             dist/*.apk
+            dist/*.zip
             dist/SHA256SUMS.txt
           body: |
             Signed with the release key `${{ env.SIGNER_SHA256 }}`.
 
-            Each APK is also a module zip: rename `.apk` → `.zip` and flash it.
+            **Flashing the module:** `magic_v2ray-<tag>-universal.zip` in Magisk,
+            KernelSU or APatch (Install from storage). It carries every ABI, so
+            any device can use it.
+
+            Each APK is also the same module zip: rename `.apk` → `.zip` to flash
+            a single-architecture build.
 
       - uses: actions/upload-artifact@v4
         with:
