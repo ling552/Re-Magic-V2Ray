@@ -105,30 +105,58 @@ done
 
 # ---------------------------------------------------------------------------
 # 6. Install the app too, when this zip is the APK itself (magic_v2ray.apk
-#    renamed to .zip). Best effort: the module is already installed, and the app
-#    also (re)installs/updates it on first launch.
+#    renamed to .zip). Without this a flash updated the module and left the app
+#    on its old build: `pm install` was never checked, and a refused install
+#    looked exactly like a successful flash. The app's data is kept (-r).
 # ---------------------------------------------------------------------------
+PKG=com.seleneling.proxy
 if unzip -l "$ZIPFILE" 2>/dev/null | grep -q "AndroidManifest.xml"; then
     # Keep a copy of the APK inside the module: action.sh installs the app from
     # it when the app is not installed yet (e.g. after uninstalling the app).
     cp -f "$ZIPFILE" "$MODPATH/app.apk"
     set_perm "$MODPATH/app.apk" 0 0 0644
-    if command -v pm >/dev/null 2>&1; then
+
+    TMPAPK=/data/local/tmp/magic_v2ray_install.apk
+    if cp -f "$ZIPFILE" "$TMPAPK" && chmod 644 "$TMPAPK"; then
         ui_print "- Installing the Re Magic V2Ray app..."
-        TMPAPK="/data/local/tmp/magic_v2ray_install.apk"
-        if cp -f "$ZIPFILE" "$TMPAPK" && chmod 644 "$TMPAPK"; then
-            PMOUT="$(pm install -r "$TMPAPK" 2>&1)"
-            case "$PMOUT" in
-                *Success*) ui_print "  App installed." ;;
-                *) ui_print "! App install failed: $PMOUT"
-                   ui_print "  Install the .apk manually (rename back to .apk)." ;;
-            esac
-        else
-            ui_print "! Could not stage the APK for installation."
+        old_code="$(pm dump "$PKG" 2>/dev/null | sed -n 's/.*versionCode=\([0-9][0-9]*\).*/\1/p' | head -n 1)"
+        # A live process keeps the old classes in memory even after a successful
+        # install, so the user saw a flash that changed nothing. Stop it first.
+        am force-stop "$PKG" >/dev/null 2>&1
+        PMOUT=""
+        if command -v pm >/dev/null 2>&1; then
+            PMOUT="$(pm install -r -d --user 0 "$TMPAPK" 2>&1)"
         fi
+        case "$PMOUT" in
+            *Success*) ;;
+            *)
+                # pm missing or refused: ask the package manager service directly.
+                if command -v cmd >/dev/null 2>&1; then
+                    PMOUT="$(cmd package install -r -d --user 0 "$TMPAPK" 2>&1)"
+                fi
+                ;;
+        esac
+        case "$PMOUT" in
+            *Success*)
+                new_code="$(pm dump "$PKG" 2>/dev/null | sed -n 's/.*versionCode=\([0-9][0-9]*\).*/\1/p' | head -n 1)"
+                if [ -n "$new_code" ] && [ "$new_code" = "$old_code" ]; then
+                    ui_print "! The installer accepted the APK but the app is still $old_code."
+                    ui_print "  This zip carries the build that is already installed."
+                elif [ -n "$new_code" ]; then
+                    ui_print "  App updated: ${old_code:-?} -> $new_code (data kept)."
+                else
+                    ui_print "  App updated (data kept)."
+                fi
+                ;;
+            *)
+                ui_print "! App install failed: $(printf '%s' "$PMOUT" | tail -n 2)"
+                ui_print "  The module is installed. Install the app from the .apk in this zip."
+                ;;
+        esac
+        am force-stop "$PKG" >/dev/null 2>&1
         rm -f "$TMPAPK"
     else
-        ui_print "! 'pm' not available here (recovery?). Install the .apk manually."
+        ui_print "! Could not stage the APK for installation."
     fi
 fi
 

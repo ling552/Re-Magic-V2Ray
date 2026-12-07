@@ -22,6 +22,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -54,7 +56,10 @@ final class ApkInstaller {
     private static final String FILE = "update.apk";
     private static final long MAX_BYTES = 300L * 1024 * 1024;
     private static final int CONNECT_TIMEOUT_MS = 15_000;
-    private static final int READ_TIMEOUT_MS = 30_000;
+    /** A tunnel can stall for a while without dropping: 67 MB over a slow line. */
+    private static final int READ_TIMEOUT_MS = 60_000;
+    /** The engine's SOCKS inbound in root mode (socks-test-in). */
+    private static final int ROOT_SOCKS_PORT = 808;
     private static final long PROGRESS_EVERY_MS = 250;
 
     private static final Object LOCK = new Object();
@@ -147,24 +152,36 @@ final class ApkInstaller {
             apk.delete();
             String lastError = "download failed";
             boolean ok = false;
+            // On a censored network the engine is the only route that works: this
+            // app IS the proxy, and its own sockets go out directly, which is why
+            // the browser could download an update the app could not. Route the
+            // download through the engine when it is up, then try direct.
+            Proxy viaEngine = engineProxy(app);
             for (String u : mirrorsOf(urls)) {
                 if (cancelled) throw new IOException("cancelled");
-                try {
-                    download(u, part, apk);
-                    emit("verifying", 100, apk.length(), apk.length(), null, null);
-                    String bad = verify(app, apk, expectedCode);
-                    if (bad == null) {
-                        ok = true;
-                        break;
+                for (Proxy route : new Proxy[]{viaEngine, null}) {
+                    if (route == null && viaEngine == null) continue;
+                    if (cancelled) throw new IOException("cancelled");
+                    try {
+                        download(u, part, apk, route);
+                        emit("verifying", 100, apk.length(), apk.length(), null, null);
+                        String bad = verify(app, apk, expectedCode);
+                        if (bad == null) {
+                            ok = true;
+                            break;
+                        }
+                        lastError = bad;
+                        apk.delete();
+                        part.delete();
+                    } catch (IOException e) {
+                        if (cancelled) throw e;
+                        lastError = hostOf(u) + ": " + message(e);
+                        apk.delete();
+                        // .part is left alone: the next address resumes from it
+                        // instead of moving 67 MB again over a link that stuttered.
                     }
-                    lastError = bad;
-                    apk.delete();
-                } catch (IOException e) {
-                    if (cancelled) throw e;
-                    lastError = hostOf(u) + ": " + message(e);
-                    part.delete();
-                    apk.delete();
                 }
+                if (ok) break;
             }
             if (!ok) throw new IOException(lastError);
         }
@@ -177,9 +194,10 @@ final class ApkInstaller {
 
     // ------------------------------------------------------------------ download
 
-    private static void download(String address, File part, File dest) throws IOException {
-        part.delete();
-        HttpURLConnection conn = (HttpURLConnection) new URL(address).openConnection();
+    private static void download(String address, File part, File dest, Proxy via) throws IOException {
+        long have = part.isFile() ? part.length() : 0;
+        URL url = new URL(address);
+        HttpURLConnection conn = (HttpURLConnection) (via == null ? url.openConnection() : url.openConnection(via));
         try {
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(READ_TIMEOUT_MS);
@@ -187,16 +205,28 @@ final class ApkInstaller {
             conn.setInstanceFollowRedirects(true);
             conn.setRequestProperty("User-Agent", "MagicV2Ray-updater");
             conn.setRequestProperty("Accept", "application/octet-stream, */*");
+            // Resume what an earlier attempt already pulled. GitHub's CDN answers
+            // 206 and the app no longer restarts a 67 MB file from zero.
+            if (have > 0) conn.setRequestProperty("Range", "bytes=" + have + "-");
             int code = conn.getResponseCode();
-            if (code != HttpURLConnection.HTTP_OK) throw new IOException("HTTP " + code);
-            final long total = conn.getContentLengthLong();
+            if (code == 416) {
+                part.delete();
+                throw new IOException("stale partial download");
+            }
+            if (code != HttpURLConnection.HTTP_OK && code != HttpURLConnection.HTTP_PARTIAL) {
+                throw new IOException("HTTP " + code);
+            }
+            boolean resume = code == HttpURLConnection.HTTP_PARTIAL && have > 0;
+            if (!resume) have = 0;
+            long len = conn.getContentLengthLong();
+            final long total = len > 0 ? have + len : -1;
             if (total > MAX_BYTES) throw new IOException("file too large");
 
-            long done = 0;
+            long done = have;
             long lastEmit = 0;
             int lastPercent = -1;
-            emit("downloading", 0, 0, total, null, null);
-            try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(part)) {
+            emit("downloading", total > 0 ? (int) (done * 100 / total) : 0, done, total, null, null);
+            try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(part, resume)) {
                 byte[] buf = new byte[32 * 1024];
                 int n;
                 while ((n = in.read(buf)) > 0) {
@@ -219,6 +249,28 @@ final class ApkInstaller {
             if (!part.renameTo(dest)) throw new IOException("cannot store the download");
         } finally {
             conn.disconnect();
+        }
+    }
+
+    /**
+     * The engine's loopback SOCKS inbound, or null when it is not there. Downloads
+     * that go through it follow the user's own tunnel instead of the bare network.
+     */
+    private static Proxy engineProxy(Context c) {
+        try {
+            InetSocketAddress addr;
+            if (RunMode.isNonRoot(c)) {
+                String spec = NonRootEnv.socksLoopback(c);
+                if (spec == null) return null;
+                int i = spec.lastIndexOf(':');
+                if (i <= 0) return null;
+                addr = new InetSocketAddress(spec.substring(0, i), Integer.parseInt(spec.substring(i + 1)));
+            } else {
+                addr = new InetSocketAddress("127.0.0.1", ROOT_SOCKS_PORT);
+            }
+            return addr.isUnresolved() ? null : new Proxy(Proxy.Type.SOCKS, addr);
+        } catch (Throwable t) {
+            return null;
         }
     }
 

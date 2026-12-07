@@ -1,3 +1,15 @@
+# Re Magic V2Ray v6.2.0 Release Notes
+
+## Look
+
+- **The "Image overlay" slider now changes the picture.** The wallpaper scrim and the film-grain layer both painted on `body::after`, and the grain rule dimmed that pseudo-element to `opacity: .035`. The scrim inherited the dimming, so 35% reached the screen as 1.2% and 80% as 2.8%: moving the slider did nothing you could see, and a wallpaper stayed glaring while the text on it lost contrast. The scrim owns the layer outright now.
+- **The app bar no longer sits off-centre on a wallpaper.** `html.has-bg header` pulled itself 16 px left with negative margins, but `header { max-width: 100% }` kept it card-wide, so the bar was dragged out of the middle — 2 px on the left, 34 px on the right — on every page as long as a wallpaper was set. That is the "drifted" layout that survived killing the app and rebooting the phone, because the wallpaper is a saved setting. Margins and width now agree, so the bleed is symmetric.
+
+## Updates
+
+- **Flashing the module updates the app too.** `customize.sh` ran `pm install -r` and never looked at the answer, so a refused install was indistinguishable from a successful flash, and a running app kept its old classes in memory even when the install worked. The script now stops the app first, installs with `-r -d --user 0` (data kept), falls back to `cmd package install` when `pm` refuses, reads the version code back, and says which of those happened. If the zip carries the build that is already installed, it says so instead of pretending.
+- **The in-app update can download again.** The app is a proxy, and its own sockets went out directly: on a network where GitHub is blocked the browser could fetch an update the app never could, and a 67 MB APK that stalled was thrown away and started from zero. Downloads now go through the engine's loopback SOCKS inbound while it is running (direct as the second route), resume from the part file with `Range`, survive a 60 s read timeout, and keep the partial file so the next mirror continues where the last one stopped.
+
 # Re Magic V2Ray v6.1.0 Release Notes
 
 ## Header

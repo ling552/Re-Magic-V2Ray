@@ -2952,14 +2952,27 @@ html.has-bg body::after {
     z-index: -1;
     background: var(--mv-bg-dim);
     pointer-events: none;
+    /* The film-grain layer below also paints on body::after and dims it to
+       opacity .035. Inherited by the scrim, that turned the "Image overlay"
+       slider into nothing: 35% arrived on screen as a 1.2% wash, 80% as 2.8%.
+       The scrim owns this pseudo-element outright. */
+    opacity: 1;
 }
 html.has-bg header {
     background: var(--mv-surface-glass);
     border-radius: 0 0 var(--md-shape-xl) var(--md-shape-xl);
     padding-left: 16px;
     padding-right: 16px;
+    /* The bar is meant to bleed to the screen edges. Negative margins alone did
+       not do that: `header { max-width: 100% }` kept it card-wide, so the box
+       was dragged 16px to the left and left a 34px gutter on the right — a bar
+       sitting visibly off-centre on every page with a wallpaper, which is why
+       it survived a restart: the wallpaper is saved. Width and margins now
+       agree, so the bleed is symmetric. */
     margin-left: -16px;
     margin-right: -16px;
+    width: calc(100% + 32px);
+    max-width: none;
 }
 html.has-bg .settings-group-box {
     border-radius: var(--md-shape-xl);
