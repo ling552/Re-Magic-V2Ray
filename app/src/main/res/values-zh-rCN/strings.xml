@@ -7,6 +7,10 @@
     <string name="setup_starting">正在启动服务…</string>
     <string name="err_no_root">需要 Root 权限。\n\n请在 Magisk、KernelSU 或 APatch 中授予 Re Magic V2Ray 超级用户权限，然后点按“重试”。</string>
     <string name="err_install">无法安装模块。</string>
+    <string name="err_module_missing_title">模块未安装</string>
+    <string name="err_module_missing">Root 模式只运行由面具刷写的模块。请在 Magisk / KernelSU / APatch 中刷写把 .apk 改名为 .zip 的包，然后重启。\n\n应用不再自行安装模块，所以缺模块时无法从这里修复。</string>
+    <string name="err_module_incomplete">模块缺少这些文件：</string>
+    <string name="err_module_service_missing">模块里没有可执行的 service.sh，请重新刷写。</string>
     <string name="reboot_hint">模块已更新。请重启设备以运行新引擎。</string>
     <string name="retry">重试</string>
     <string name="exit">退出</string>

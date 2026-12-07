@@ -162,9 +162,11 @@ final class ExternalHeadless {
                 NonRootEnv.ensure(app);
             } else {
                 RootShell.setNonRoot(false);
-                ModuleInstaller.Outcome o = ModuleInstaller.ensureInstalled(app, res -> { });
+                ModuleInstaller.Outcome o = ModuleInstaller.ensureReady(app, res -> { });
                 if (o.status == ModuleInstaller.Status.NO_ROOT) return app.getString(R.string.err_no_root_title);
-                if (o.status != ModuleInstaller.Status.OK) return app.getString(R.string.err_install_title);
+                if (o.status == ModuleInstaller.Status.NO_MODULE) return app.getString(R.string.err_module_missing_title);
+                if (o.status != ModuleInstaller.Status.OK)
+                    return o.detail.isEmpty() ? app.getString(R.string.err_install_title) : o.detail;
                 OomGuard.start(app);
             }
             return null;

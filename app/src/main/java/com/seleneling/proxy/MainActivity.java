@@ -405,7 +405,7 @@ public class MainActivity extends Activity {
         RootShell.setNonRoot(false);
         showBusy(R.string.setup_checking_root);
         new Thread(() -> {
-            final ModuleInstaller.Outcome o = ModuleInstaller.ensureInstalled(
+            final ModuleInstaller.Outcome o = ModuleInstaller.ensureReady(
                     getApplicationContext(), res -> runOnUiThread(() -> status.setText(res)));
             runOnUiThread(() -> {
                 if (isFinishing()) return;
@@ -413,17 +413,22 @@ public class MainActivity extends Activity {
                     case OK:
                         if (RunMode.get(this) == null) RunMode.set(this, RunMode.ROOT);
                         OomGuard.start(getApplicationContext());
-                        if (o.rebootRecommended) {
-                            Toast.makeText(this, R.string.reboot_hint, Toast.LENGTH_LONG).show();
-                        }
                         showWebUi();
                         break;
                     case NO_ROOT:
                         showError(R.string.err_no_root_title, getString(R.string.err_no_root_body));
                         nonRootBtn.setVisibility(View.VISIBLE);     // no root: offer the VpnService mode
                         break;
+                    case NO_MODULE:
+                        // Root mode is the flashed module; there is nothing to install from here.
+                        showError(R.string.err_module_missing_title,
+                                getString(R.string.err_module_missing)
+                                        + (o.detail.isEmpty() ? ""
+                                           : "\n\n" + getString(R.string.err_module_incomplete) + "\n" + o.detail));
+                        break;
                     default:
-                        showError(R.string.err_install_title, getString(R.string.err_install) + "\n\n" + o.detail);
+                        showError(R.string.err_install_title,
+                                o.detail.isEmpty() ? getString(R.string.err_install) : o.detail);
                         break;
                 }
             });

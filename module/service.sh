@@ -1,8 +1,17 @@
 #!/system/bin/sh
-# Magisk/KernelSU only run a file named service.sh. All engine logic lives in the
-# native binary; this hands over to it after waiting for the boot to become usable.
+# Magisk/KernelSU/APatch run this file at boot. All engine logic lives in the native
+# binary; this hands over to it and then gets out of the way.
+#
+# It used to wait here - up to 90s for the module dir, 240s for sys.boot_completed,
+# 120s for a default route - before it forked the daemon. On a device that publishes
+# the route late, or whose boot broadcast lands after the app is already open, the
+# control pipe did not exist yet, so every "start" from the app could only fail, and
+# each of those failures started another copy of this script. The daemon does its own
+# waiting in its boot thread (boot_completed, netd's rt_tables, /dev/net/tun, the
+# resume retries), where nobody has to block on it.
 MODDIR=${0%/*}
 DATADIR=/data/adb/magic_v2ray
+RT=/mnt/runtime/magicv2ray
 LOG=$DATADIR/boot.log
 
 mkdir -p "$DATADIR" 2>/dev/null
@@ -14,32 +23,14 @@ if [ -f "$LOG" ]; then
     [ "${SIZE:-0}" -gt 131072 ] && mv -f "$LOG" "$LOG.1"
 fi
 
-# 1) /data/adb must be mounted and the helper executable present.
+# 1) /data/adb must be mounted and the helper executable present. Short: at boot this
+#    is usually already true, and the app's own start path does not wait on this.
 i=0
-while [ $i -lt 90 ]; do
+while [ $i -lt 30 ]; do
     [ -d /data/adb/modules ] && [ -x "$MODDIR/bin/xhuskydg_helper" ] && break
     sleep 1; i=$((i+1))
 done
 log "module dir ready after ${i}s"
-
-# 2) Wait for boot completion (or a usable package manager). Some ROMs set
-#    sys.boot_completed late; 240s is enough for normal devices and far less
-#    than the old silent 600s wait.
-i=0
-while [ $i -lt 240 ]; do
-    [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && break
-    command -v pm >/dev/null 2>&1 && pm path android >/dev/null 2>&1 && break
-    sleep 1; i=$((i+1))
-done
-log "boot ready after ${i}s (boot_completed=$(getprop sys.boot_completed 2>/dev/null))"
-
-# 3) Wait for a default route: xray cannot build outbounds without one.
-i=0
-while [ $i -lt 120 ]; do
-    ip route 2>/dev/null | grep -q '^default' && break
-    sleep 1; i=$((i+1))
-done
-log "default route after ${i}s"
 
 # An external-app session (magicv2ray://connect) ends at reboot: its proxy is gone,
 # so restore the previously selected node's config instead of booting into a dead one.
@@ -48,20 +39,20 @@ if [ -f "$DATADIR/config.base.json" ]; then
     rm -f "$DATADIR/config.base.json" "$DATADIR/excludelist.session.txt"
 fi
 
-# 4) Start the daemon. `service` forks and returns; its exit code alone says
-#    nothing about whether the daemon is really there, so every attempt is
-#    followed by a check for the control pipe it creates first thing.
-RT=/mnt/runtime/magicv2ray
+# 2) Start the daemon and wait, bounded, for the control pipe it creates first thing.
+#    The helper refuses a second instance (a lock on $DATADIR/service.lock), so a
+#    duplicate start here - or from the app at the same moment - is harmless: it
+#    returns "already running" instead of wiping the live runtime directory.
 up() { [ -p "$RT/run/control.pipe" ]; }
 
 UP=0
 n=0
-while [ $n -lt 6 ]; do
+while [ $n -lt 5 ]; do
+    up && { UP=1; break; }
     "$MODDIR/bin/xhuskydg_helper" service -m "$MODDIR" >>"$LOG" 2>&1
-    RC=$?
-    log "helper exited rc=$RC attempt=$((n+1))"
+    log "helper attempt $((n+1)) rc=$?"
     i=0
-    while [ $i -lt 20 ]; do
+    while [ $i -lt 10 ]; do
         up && { UP=1; break; }
         sleep 1; i=$((i+1))
     done
@@ -69,28 +60,6 @@ while [ $n -lt 6 ]; do
     # The daemon explains itself in service.log; without this the boot log only
     # says "no pipe" and leaves the cause unreadable.
     [ -f "$DATADIR/service.log" ] && tail -n 20 "$DATADIR/service.log" >>"$LOG" 2>/dev/null
-    sleep 5
     n=$((n+1))
 done
-
-# 4b) The engine is not up: keep trying for ten minutes in the background, so a
-#     boot that is still settling (tun, netd tables, carrier data) does not end
-#     with a dead engine until the user opens the app. Detached: service.sh must
-#     not hold the root manager's boot loop for that long.
-if [ "$UP" != 1 ]; then
-    log "no control pipe after start attempts; watchdog started"
-    (
-        k=0
-        while [ $k -lt 30 ]; do
-            if up; then log "watchdog: service is up"; break; fi
-            if [ -x "$MODDIR/bin/xhuskydg_helper" ]; then
-                "$MODDIR/bin/xhuskydg_helper" service -m "$MODDIR" >>"$LOG" 2>&1
-                log "watchdog restart rc=$? attempt=$((k+1))"
-            fi
-            sleep 20
-            k=$((k+1))
-        done
-        up || log "watchdog gave up: engine still down"
-    ) </dev/null >/dev/null 2>&1 &
-fi
-log "start phase done (up=$UP)"
+log "start phase done (up=$UP attempts=$n)"

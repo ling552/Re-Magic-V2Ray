@@ -7,6 +7,10 @@
     <string name="setup_starting">Starting the service…</string>
     <string name="err_no_root">Root access is required.\n\nGrant superuser permission to Re Magic V2Ray in Magisk, KernelSU or APatch, then tap Retry.</string>
     <string name="err_install">Could not install the module.</string>
+    <string name="err_module_missing_title">Module not installed</string>
+    <string name="err_module_missing">Root mode runs only the module your root manager flashed. Flash the .apk renamed to .zip in Magisk / KernelSU / APatch, then reboot.\n\nThe app no longer installs the module itself, so a missing module cannot be repaired from here.</string>
+    <string name="err_module_incomplete">These files are missing from the module:</string>
+    <string name="err_module_service_missing">The module has no executable service.sh. Flash it again.</string>
     <string name="reboot_hint">Module updated. Reboot to run the new engine.</string>
     <string name="retry">Retry</string>
     <string name="exit">Exit</string>

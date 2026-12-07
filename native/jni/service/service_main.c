@@ -13,6 +13,7 @@
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
 #ifdef __ANDROID__
@@ -339,18 +340,36 @@ int run_service(int argc, char **argv)
         return 0;
     }
     if (geteuid() != 0) { fprintf(stderr, "must run as root\n"); return 1; }
+    u_mkdir_p(DATADIR, 0700);
+
+    /* One service per device, decided before anything is touched. `service` is started from
+     * several places at once - the root manager's service.sh, the app, the Quick Settings tile,
+     * the boot receiver - and prepare_stub_dir() begins by wiping the runtime directory. A second
+     * invocation therefore unlinked the control pipe of the service that had just come up: the
+     * live daemon kept its fd, but every later client opened a FIFO nobody read, so "start"
+     * went nowhere and the engine stayed down however often it was asked. The lock makes a
+     * duplicate a no-op that leaves the running instance alone. Released when the process dies,
+     * so it can never go stale. */
+    static int lockfd = -1;
+    lockfd = open(DATADIR "/service.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (lockfd >= 0) {
+        if (flock(lockfd, LOCK_EX | LOCK_NB) != 0) {
+            if (errno == EWOULDBLOCK) { printf("service is already running\n"); return 0; }
+            fprintf(stderr, "lock %s: %s\n", DATADIR "/service.lock", strerror(errno));
+            return 1;
+        }
+    }
 
     if (!fg) {                                       /* late_start runners must not wait for us */
         pid_t p = fork();
         if (p < 0) return 1;
-        if (p > 0) return 0;
+        if (p > 0) return 0;                          /* the child keeps the inherited lock fd */
         setsid();
         int nul = open("/dev/null", O_RDWR);
         if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); }
     }
     signal(SIGPIPE, SIG_IGN);
 
-    u_mkdir_p(DATADIR, 0700);
     prepare_stub_dir();
     u_clear_dir(OVERRIDE_DIR);                       /* a temporary override session never outlives the service */
     int logfd = xlog_init();                         /* xray's output pipe + ring buffer: create it first so we can write to it */
