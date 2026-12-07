@@ -640,6 +640,27 @@ function _forceRestart(options, onDone) {
     });
 }
 
+// Two socket options decide how the tunnel feels, and Xray leaves both off:
+//   tcpNoDelay   - without it every small write waits for an ACK (Nagle), which
+//                  shows up as a ~40 ms stall on the first bytes of a page, on
+//                  DNS answers and on every keystroke in an interactive app;
+//   tcpFastOpen  - a reconnecting flow skips the handshake round trip.
+// They are set once here for every outbound that dials a socket, so no node,
+// chain hop or imported profile has to carry them by hand.
+function finalizeSockopt(cfg) {
+    const outs = cfg && cfg.outbounds;
+    if (!Array.isArray(outs)) return cfg;
+    for (const o of outs) {
+        if (!o || o.protocol === 'blackhole' || o.protocol === 'dns') continue;
+        const ss = o.streamSettings || (o.streamSettings = {});
+        const so = ss.sockopt || (ss.sockopt = {});
+        if (so.tcpNoDelay === undefined) so.tcpNoDelay = true;
+        if (so.tcpFastOpen === undefined) so.tcpFastOpen = true;
+        if (so.tcpKeepAliveIdle === undefined) so.tcpKeepAliveIdle = 45;
+    }
+    return cfg;
+}
+
 function applyActiveConfig(options = {}) {
     const { force = false, onDone } = options;
     // Professional mode owns config.json outright — never regenerate it from
@@ -677,7 +698,7 @@ function applyActiveConfig(options = {}) {
     }
     showLoading(t("toast_reload_xray"));
 
-    finalizeConfigDns(res.config).then(finalConfig => writeFileB64(CONFIG_JSON, finalConfig, () => {
+    finalizeConfigDns(finalizeSockopt(res.config)).then(finalConfig => writeFileB64(CONFIG_JSON, finalConfig, () => {
         if (sessionOn) {
             hideLoading();
             showToast(t('ext_select_deferred'), 'info');
@@ -2164,6 +2185,31 @@ function renderProfiles() {
         header.className = 'category-header';
         header.style.cssText = "position: relative; display: flex; justify-content: space-between; align-items: center;";
 
+        // One button per row: the ⋮ menu. The row itself is the control - a tap
+        // opens or closes the node list, a two second hold starts the reorder
+        // drag (see _attachLongPressSort). The old ▷ and grip buttons are gone.
+        header.classList.add('header-tap');
+        header.setAttribute('role', 'button');
+        header.setAttribute('tabindex', '0');
+        header.addEventListener('click', (ev) => {
+            if (Date.now() < _suppressHeaderClick) return;
+            if (ev.target.closest('.btn-menu-trigger, .category-dropdown-menu, .drag-handle')) return;
+            toggleCategoryExpand(ev, category);
+        });
+        header.addEventListener('keydown', (ev) => {
+            if (ev.key !== 'Enter' && ev.key !== ' ') return;
+            ev.preventDefault();
+            toggleCategoryExpand(ev, category);
+        });
+        if (!fetching) {
+            _attachLongPressSort(header, container, group, '.category-group', {
+                containerClass: 'sorting-categories',
+                onDrop: () => dropCategory(
+                    Array.from(container.querySelectorAll(':scope > .category-group')).map(g => g.dataset.category)),
+                onCancel: renderProfiles
+            }, 2000);
+        }
+
         const title = document.createElement('strong');
         title.textContent = `${category} (${catData.nodes.length})`;
         title.title = title.textContent; // full name on long-press/hover when truncated
@@ -2203,22 +2249,6 @@ function renderProfiles() {
         const menuWrap = document.createElement('div');
         menuWrap.className = 'category-menu-container';
         menuWrap.style.cssText = "display: flex; align-items: center; gap: 8px;";
-
-        if (!fetching) {
-            const catGrip = _mkDragHandle();
-            catGrip.addEventListener('pointerdown', (ev) => _startDragSort(ev, container, group, '.category-group', {
-                containerClass: 'sorting-categories',
-                onDrop: () => dropCategory(
-                    Array.from(container.querySelectorAll(':scope > .category-group')).map(g => g.dataset.category)),
-                onCancel: renderProfiles
-            }));
-            menuWrap.appendChild(catGrip);
-        }
-
-        const expandBtn = _mkButton(isExpanded ? "▽" : "▷", 'btn-menu-trigger',
-            (e) => toggleCategoryExpand(e, category));
-        expandBtn.style.cssText = "font-weight: bold; width: 28px;";
-        menuWrap.appendChild(expandBtn);
 
         const kebab = _mkButton("⋮", 'btn-menu-trigger', function (e) { toggleCategoryMenu(e, this); });
         menuWrap.appendChild(kebab);
@@ -5544,6 +5574,45 @@ const DRAG_GRIP_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="cur
     '<circle cx="9" cy="6" r="1.8"/><circle cx="15" cy="6" r="1.8"/>' +
     '<circle cx="9" cy="12" r="1.8"/><circle cx="15" cy="12" r="1.8"/>' +
     '<circle cx="9" cy="18" r="1.8"/><circle cx="15" cy="18" r="1.8"/></svg>';
+
+// A tap on a category row toggles it; holding the same row for two seconds picks
+// it up for reordering. Set when the hold fires, so the pointerup that follows
+// does not also count as a tap and collapse what the user just grabbed.
+let _suppressHeaderClick = 0;
+
+// pointerdown -> 2 s without moving -> _startDragSort. Any release, pointer
+// cancel or move past a finger's wobble drops the timer, so an ordinary tap is
+// never delayed.
+function _attachLongPressSort(el, container, item, itemSelector, opts, ms) {
+    let timer = 0, sx = 0, sy = 0, pid = null;
+    const stop = () => { if (timer) { clearTimeout(timer); timer = 0; } };
+    el.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== undefined && ev.button !== 0) return;
+        if (ev.target && ev.target.closest('.btn-menu-trigger, .category-dropdown-menu, .drag-handle')) return;
+        sx = ev.clientX; sy = ev.clientY; pid = ev.pointerId;
+        stop();
+        const type = ev.pointerType || 'touch';
+        timer = setTimeout(() => {
+            timer = 0;
+            _suppressHeaderClick = Date.now() + 800;
+            try { if (navigator.vibrate) navigator.vibrate(20); } catch (_) { }
+            // The pointer is still down on `el`, so the drag loop can take over at
+            // once; it only needs the fields below.
+            _startDragSort({
+                button: 0, pointerType: type, pointerId: pid,
+                clientX: sx, clientY: sy, currentTarget: el,
+                preventDefault() { }, stopPropagation() { }
+            }, container, item, itemSelector, opts);
+        }, ms);
+    });
+    el.addEventListener('pointermove', (ev) => {
+        if (!timer) return;
+        if (Math.abs(ev.clientX - sx) > 12 || Math.abs(ev.clientY - sy) > 12) stop();
+    });
+    el.addEventListener('pointerup', stop);
+    el.addEventListener('pointercancel', stop);
+    el.addEventListener('pointerleave', stop);
+}
 
 function _mkDragHandle() {
     const h = document.createElement('button');

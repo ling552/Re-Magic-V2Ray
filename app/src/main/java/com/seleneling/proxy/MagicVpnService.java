@@ -188,9 +188,29 @@ public class MagicVpnService extends VpnService {
         synchronized (lock) {
             if (tun == null) throw new IOException("VPN is not established");
             if (standby) return;        // idle on this network: the new config is read when it comes back
+            ensureExcludeApplied();
             killXray();
             startXray();
         }
+    }
+
+    /** The apps that were kept out of the interface the last time it was built. */
+    private java.util.List<String> appliedSkip = new java.util.ArrayList<>();
+
+    /**
+     * Exclude Apps is enforced by the interface itself ({@code addDisallowedApplication}), which
+     * only takes effect at {@code establish()}. Saving the list reloads xray but used to leave the
+     * old interface in place, so a freshly excluded app kept having its traffic captured - and an
+     * app that checks for it kept seeing the VPN. Rebuild the interface when the set changed; the
+     * old fd is closed by the new establish(), which is why this runs before xray gets the new one.
+     */
+    private void ensureExcludeApplied() throws IOException {
+        JSONObject st = NonRootEnv.settings(this);
+        java.util.List<String> want = new java.util.ArrayList<>(NonRootEnv.excludedApps(this, st));
+        if (want.equals(appliedSkip)) return;
+        openTun(st, !standby);
+        appliedSkip = want;
+        android.util.Log.i("MVPN", "exclude apps: interface rebuilt for " + want.size() + " app(s)");
     }
 
     // ------------------------------------------------------------------- tunnel
@@ -247,6 +267,7 @@ public class MagicVpnService extends VpnService {
         } catch (PackageManager.NameNotFoundException ignored) {
         }
         List<String> skip = NonRootEnv.excludedApps(this, st);
+        appliedSkip = new java.util.ArrayList<>(skip);
         for (String pkg : skip) {
             try {
                 b.addDisallowedApplication(pkg);

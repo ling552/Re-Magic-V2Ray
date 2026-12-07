@@ -2,6 +2,8 @@ package com.seleneling.proxy;
 
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.graphics.BitmapFactory;
+import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -107,6 +109,19 @@ public class CoreTileService extends TileService {
         Tile t = getQsTile();
         if (t == null) return;
         t.setLabel(getString(R.string.tile_label));
+        // The tile shows the artwork the user asked for rather than the monochrome
+        // wolf: on Android 10+ the icon can be set here, and a bitmap keeps the
+        // drawing intact on ROMs that render tile icons in colour. Older releases
+        // fall back to the manifest icon (same picture, from drawable-nodpi).
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                android.graphics.Bitmap bm = BitmapFactory.decodeResource(
+                        getResources(), R.drawable.tile_icon);
+                if (bm != null) t.setIcon(Icon.createWithBitmap(bm));
+            } catch (RuntimeException ignored) {
+                // keep whatever the manifest gave us
+            }
+        }
         int res;
         switch (s) {
             case ON:

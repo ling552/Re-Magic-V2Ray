@@ -11,6 +11,10 @@ on:
       tag:
         description: 'Existing tag to build and publish (e.g. v6.1.0)'
         required: true
+      formal:
+        description: 'Publish as a FORMAL release. Leave off for a pre-release — only the maintainer says when a build is formal.'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -156,16 +160,18 @@ jobs:
           sha256sum *.apk *.zip | tee SHA256SUMS.txt
           ls -l
 
-      # 大版本.正式版本.测试版本 — the third number is the test counter, so a
-      # tag ending in .0 is a formal release and anything else is a test build.
+      # A tag no longer decides this. Every build that a tag pushes is a
+      # pre-release; a formal release is published only when it is asked for
+      # explicitly (workflow_dispatch with `formal` on), which is the switch
+      # the maintainer uses when a build is ready to be called stable.
       - name: Publish
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           name: ${{ inputs.tag || github.ref_name }}
-          prerelease: ${{ !endsWith(inputs.tag || github.ref_name, '.0') }}
+          prerelease: ${{ inputs.formal != true }}
           draft: false
-          make_latest: ${{ endsWith(inputs.tag || github.ref_name, '.0') }}
+          make_latest: ${{ inputs.formal == true }}
           fail_on_unmatched_files: true
           files: |
             dist/*.apk
