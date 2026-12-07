@@ -1,3 +1,20 @@
+# Re Magic V2Ray v6.1.0 Release Notes
+
+## Header
+
+- **The buttons dock after a short swipe on a long page.** Their travel used to be tied to the whole document: on a page with an hour of content you had to scroll to the very bottom before the pair came home, which no thumb does. The dock distance now comes from the travel the bar actually makes (1.6× the height it gives up, at least 120 dp), so a short page keeps the old rule — the pair arrives exactly when the page reaches its bottom — and a long one comes home on one swipe.
+- **Away from the home page the pair is already docked.** Those tabs open on their own content, and a full-width button row ate the top of it. Their position no longer depends on whether anything was scrolled, and switching back to the home page re-reads that page's own scroll position.
+
+## Root mode
+
+- **The module is installed by flashing it, not by the app.** In root mode the app no longer writes the module into `/data/adb/modules` itself; flashing the APK (renamed `.zip`) in Magisk, KernelSU or APatch is the one path that installs it. Everything else that needs root is unchanged: the engine, iptables, the control pipe, the boot start.
+- **One service per device.** `xhuskydg_helper service` wiped its runtime directory at the top of every invocation, so a second caller unlinked the control pipe of the daemon that had just come up: the live process kept its fd, but every later `proxy_control start` opened a FIFO nobody read, and the engine stayed down however often it was asked. The daemon now takes an exclusive `flock` and a duplicate exits without touching the live runtime directory.
+- **The boot start no longer waits six minutes** for `sys.boot_completed` before doing anything, and a failed start leaves a watchdog behind instead of a silent log line.
+
+## Builds
+
+- **Releases are built and signed by GitHub Actions.** Pushing a `v*` tag runs `.github/workflows/release.yml`: JDK 17, Gradle 8.9, Go 1.27, NDK 23.1.7779620, SDK 35, the keystore from the repository's Actions secrets. The job verifies that every APK carries the release certificate (not the debug key) and publishes the checksums with the build, so a locally built, differently signed APK cannot be mistaken for a release.
+
 # Re Magic V2Ray v6.0 Release Notes
 
 ## Security

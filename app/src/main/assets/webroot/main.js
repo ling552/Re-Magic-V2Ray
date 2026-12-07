@@ -9529,6 +9529,9 @@ window.checkDeepLink = checkDeepLink;
 (function () {
     var header = null, slot = null, actions = null, badge = null, btns = null;
     var raf = 0, resizeTimer = 0;
+    // Scroll distance that brings the pair home on a page long enough to
+    // need one; measured from the bar's own travel in measure().
+    var dockDist = 0;
 
     function clamp01(v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
 
@@ -9545,15 +9548,27 @@ window.checkDeepLink = checkDeepLink;
         return span > 0 ? span : 0;
     }
 
-    // One pixel of the page's own travel = one unit of the compression, so the
-    // pair lands on the status line exactly when the page reaches its bottom,
-    // however long that page is. A page with nothing to scroll never moves it.
+    // Away from the home page the pair is already docked. Those pages open on
+    // their own content, and a full-width button row would eat the top of it,
+    // so the position must not depend on whether the user scrolled at all.
+    function isHomePage() {
+        var act = document.querySelector('.tab-content.active');
+        return !act || act.id === 'tab-dashboard';
+    }
+
+    // One pixel of the page's own travel = one unit of the compression. A page
+    // with nothing to scroll never moves the pair. A long page docks after
+    // dockDist px instead of demanding the whole document be crossed: the bar
+    // itself only travels a few dozen pixels, so a short page keeps the old
+    // "arrive at the bottom" rule and a long one comes home on a short swipe.
     function scrollP() {
+        if (!isHomePage()) return 1;
         var span = scrollSpan();
         if (span <= 0) return 0;
         var y = window.pageYOffset || document.documentElement.scrollTop || 0;
         if (atBottom(y, span)) return 1;
-        return clamp01(y / span);
+        var need = (dockDist > 0 && dockDist < span) ? dockDist : span;
+        return clamp01(y / need);
     }
 
     var curP = 0, compact = false;
@@ -9651,8 +9666,11 @@ window.checkDeepLink = checkDeepLink;
         // never shrinks and no scroll position is ever clamped. Rounded up: a
         // spacer one pixel too tall only moves the page, one too short clamps
         // the scroll and starts the feedback that made the bar vibrate.
-        root.style.setProperty('--hdr-shrink',
-            Math.max(0, Math.ceil(hExpanded - hCollapsed)) + 'px');
+        var shrink = Math.max(0, Math.ceil(hExpanded - hCollapsed));
+        root.style.setProperty('--hdr-shrink', shrink + 'px');
+        // A swipe a little longer than the travel the bar makes is enough to
+        // dock it, with a floor so it is never twitchy under a thumb.
+        dockDist = Math.max(120, Math.round(shrink * 1.6));
 
         applyP(scrollP());
     }
