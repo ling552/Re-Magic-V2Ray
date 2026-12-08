@@ -130,6 +130,37 @@ function execShellAsync(cmd) {
     });
 }
 // ---------------------------------------------------------------------------
+// Core capabilities. allowInsecure and AnyTLS first shipped in the 6.2.7 core; an
+// APK newer than the module would otherwise write a config the on-disk core refuses
+// to load ("allowInsecure" was removed / unknown protocol anytls) and the engine
+// would not start at all. The version comes from the module's module.prop; in
+// non-root mode the engine is this APK's own xray, which always matches the page.
+let _coreCaps = null;
+function _verNum(v) {
+    return String(v || '').replace(/^v/i, '').split(/[.+-]/).slice(0, 3).map(n => parseInt(n, 10) || 0);
+}
+function _verAtLeast(v, min) {
+    const a = _verNum(v), b = _verNum(min);
+    for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i];
+    return true;
+}
+function ensureCoreCaps() {
+    if (_coreCaps) return Promise.resolve(_coreCaps);
+    if (typeof MV_NONROOT !== 'undefined' && MV_NONROOT) {
+        _coreCaps = { version: '', allowInsecure: true, anytls: true };
+        try { window.coreCaps = _coreCaps; } catch (e) { /* not a browser context */ }
+        return Promise.resolve(_coreCaps);
+    }
+    return execShellAsync(`grep -m1 '^version=' ${shQuote(MODDIR + '/module.prop')} | cut -d= -f2-`).then(v => {
+        const version = (v || '').trim();
+        const fresh = _verAtLeast(version, '6.2.7');
+        _coreCaps = { version, allowInsecure: fresh, anytls: fresh };
+        try { window.coreCaps = _coreCaps; } catch (e) { /* not a browser context */ }
+        return _coreCaps;
+    });
+}
+
+// ---------------------------------------------------------------------------
 // HTTP through the APK bridge (ksu.httpRequest / ksu.httpDownload, see HttpBridge.java).
 // The WebUI makes its HTTP requests in the app itself (system trust store and
 // resolver), so nothing from a URL, a header or a body ever reaches a shell.
@@ -1006,6 +1037,7 @@ function loadState(callback) {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+    ensureCoreCaps();
     loadState(() => {
         applyI18n();
         applyRunModeUi();
@@ -1180,7 +1212,12 @@ function updateStatusDisplay() {
             }
         } catch (e) { /* not running inside the APK */ }
         if (errno == 2) {
-            showToast(t('toast_xray_core_crash'), "error");
+            // Say why, not just that it died: the daemon's log carries xray's own
+            // last line ("failed to load config … allowInsecure" and the like).
+            execShell(`tail -n 4 /data/adb/magic_v2ray/service.log 2>/dev/null | tr '\\n' ' '`, (out) => {
+                const why = (out || '').trim();
+                showToast(why ? `${t('toast_xray_core_crash')} ${why.slice(-180)}` : t('toast_xray_core_crash'), "error");
+            });
         }
     });
 }
@@ -1379,6 +1416,9 @@ async function toggleService(action) {
                 return;
             }
         }
+        // The capability probe must finish first: it decides whether this config may
+        // carry allowInsecure / anytls, and a wrong guess stops the engine from loading.
+        await ensureCoreCaps();
         // No `!activeConfig` guard any more: an empty selection is the
         // built-in no-proxy node, which produces a perfectly startable
         // router-only config.
@@ -1432,7 +1472,7 @@ const extractUrisFromText = (text) => {
             }
         } else if (trimmedLine.includes('://')) {
             // Accept known proxy protocol schemes
-            if (/^(vmess|vless|trojan|ss|shadowsocks|wireguard|wg|hysteria2|hy2|masque|socks|socks5|http):\/\//i.test(trimmedLine)) {
+            if (/^(vmess|vless|trojan|ss|shadowsocks|wireguard|wg|hysteria2|hy2|masque|anytls|socks|socks5|http):\/\//i.test(trimmedLine)) {
                 uris.push(trimmedLine);
             }
         }

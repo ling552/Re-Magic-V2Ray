@@ -1208,6 +1208,17 @@ function buildExposedSocksInbounds(settings, sniffing) {
 // below 1024, so the plain-VLESS pool (80) gets +50000, and socks-test-in moves to the random loopback endpoint
 // of this install (vars.js) so that other apps cannot find it by probing a well-known port. The APK pins that
 // inbound again when it starts xray (NonRootEnv.runtimeConfig), so a stale config can never leave it elsewhere.
+// allowInsecure and anytls exist only in the 6.2.7+ core. main.js writes the
+// module's capability flags to window.coreCaps at startup; until then assume the
+// newest core (the start path awaits the probe before building a config).
+function _coreCap(name) {
+    try {
+        const c = (typeof window !== 'undefined' && window.coreCaps) || null;
+        if (c && typeof c[name] === 'boolean') return c[name];
+    } catch (e) { /* no window (node harness) */ }
+    return true;
+}
+
 function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
     const settings = optional_settings || {
         loglevel: "none",
@@ -1298,7 +1309,7 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
                 outbound.streamSettings.tlsSettings = {
                     serverName: c.sni || "",
                     alpn: c.alpn ? c.alpn.split(',') : undefined,
-                    ...((c.allowInsecure === true || c.allowInsecure === 'true' ||
+                    ...(_coreCap('allowInsecure') && (c.allowInsecure === true || c.allowInsecure === 'true' ||
                         c.insecure === true || c.insecure === '1') ? { allowInsecure: true } : {}),
                     ...(c.ech ? { echConfigList: c.ech } : {}),
                     ...(c.vcn ? { verifyPeerCertByName: c.vcn } : {})
@@ -1432,7 +1443,7 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
                         serverName: p.get('sni') || "",
                         alpn: p.get('alpn') ? p.get('alpn').split(',') : undefined,
                         fingerprint: p.get('fp') || undefined,
-                        ...((p.get('allowInsecure') === '1' || p.get('allowInsecure') === 'true' ||
+                        ...(_coreCap('allowInsecure') && (p.get('allowInsecure') === '1' || p.get('allowInsecure') === 'true' ||
                             p.get('insecure') === '1' || p.get('insecure') === 'true')
                             ? { allowInsecure: true } : {}),
                         ...(p.get('ech') ? { echConfigList: p.get('ech') } : {}),
@@ -1630,7 +1641,7 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
                                 serverName: ssParams.get('sni') || "",
                                 alpn: ssParams.get('alpn') ? ssParams.get('alpn').split(',') : undefined,
                                 fingerprint: ssParams.get('fp') || undefined,
-                                ...((ssParams.get('allowInsecure') === '1' || ssParams.get('allowInsecure') === 'true' ||
+                                ...(_coreCap('allowInsecure') && (ssParams.get('allowInsecure') === '1' || ssParams.get('allowInsecure') === 'true' ||
                                     ssParams.get('insecure') === '1' || ssParams.get('insecure') === 'true')
                                     ? { allowInsecure: true } : {}),
                                 ...(ssParams.get('ech') ? { echConfigList: ssParams.get('ech') } : {}),
@@ -1835,7 +1846,7 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
                 serverName: p.get('sni') || p.get('peer') || hyHost,
                 alpn: ['h3']
             };
-            if (insecure) hyTlsSettings.allowInsecure = true;
+            if (insecure && _coreCap('allowInsecure')) hyTlsSettings.allowInsecure = true;
             if (p.get('vcn')) hyTlsSettings.verifyPeerCertByName = p.get('vcn');
             const hyAlpn = p.get('alpn');
             if (hyAlpn) hyTlsSettings.alpn = hyAlpn.split(',').map(s => s.trim()).filter(Boolean);
@@ -1909,6 +1920,9 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
         else if (uri.startsWith('anytls://')) {
             // AnyTLS (sing-box / anytls-go): TLS only, the secret is the userinfo, and
             // every TCP stream is multiplexed over one TLS connection.
+            if (!_coreCap('anytls')) {
+                throw new Error('AnyTLS 需要 v6.2.7 及以上的内核：请刷入 v6.2.7+ 模块 zip 后再启动');
+            }
             //   anytls://<password>@host:port?security=tls&sni=&alpn=&fp=
             //           &insecure=1&pcs=&vcn=#remark
             const u = new URL(uri);
