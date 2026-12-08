@@ -6570,10 +6570,11 @@ const OBS_WAIT_MS = 12000;
 const _nodeTestSlotBusy = new Array(NODE_TEST_SLOTS).fill(false);
 const _nodeTestSlotWaiters = [];
 
-// A UDP/QUIC node has no TCP handshake to time, so its latency is measured by starting
-// a throwaway core and reading the observatory. That costs a process per node, so it
-// gets a much smaller pool than the ordinary probe slots: 16 cores at once would swamp
-// a phone, while 4 keeps a whole-category run moving.
+// A UDP/QUIC node has no TCP handshake to time: Hysteria2 is measured with one QUIC
+// handshake (curl --http3-only), anything else - or a node whose handshake cannot be
+// reached that way - with a throwaway core and the observatory. Both cost a process
+// per node, so they share a much smaller pool than the ordinary probe slots: 16 at
+// once would swamp a phone, while 4 keeps a whole-category run moving.
 const UDP_PROBE_CONCURRENCY = 4;
 const _udpProbeSlotBusy = new Array(UDP_PROBE_CONCURRENCY).fill(false);
 const _udpProbeSlotWaiters = [];
@@ -6840,6 +6841,48 @@ function _restorePingResult(span, category, nodeId) {
     if (r) { span.innerText = r.text; span.style.color = r.color; span.title = r.title || ''; }
 }
 
+// A Hysteria2 server answers a plain HTTP/3 request on its own QUIC port (the
+// masquerade page), so a single handshake measures the round trip another client
+// reports as latency: one curl process, no throwaway core, and no certificate check,
+// so a node with a self-signed cert still gets a number. Obfs (salamander/gecko)
+// wraps every packet, so those nodes - and a helper without HTTP/3 - return -1 and
+// the caller falls back to the observatory probe through the tunnel.
+async function _hy2QuicPing(cfg) {
+    const outs = Array.isArray(cfg && cfg.outbounds) ? cfg.outbounds : [];
+    const o = outs.find(x => x && x.tag === 'proxy') || outs[0];
+    const ss = (o && o.streamSettings) || {};
+    if (!o || o.protocol !== 'hysteria' || ss.network !== 'hysteria') return -1;
+    const fm = ss.finalmask || {};
+    if (Array.isArray(fm.udp) && fm.udp.some(x => x && x.type === 'salamander')) return -1;
+    const addr = String((o.settings && o.settings.address) || '');
+    const port = parseInt(o.settings && o.settings.port, 10);
+    if (!addr || !(port > 0 && port < 65536)) return -1;
+
+    const host = unwrapIPv6(addr);
+    const hostBr = host.indexOf(':') >= 0 ? `[${host}]` : host;
+    const sni = String((ss.tlsSettings && ss.tlsSettings.serverName) || '').trim();
+    // --resolve can only map a name to a numeric address: when the node dials an IP
+    // under a domain SNI, present the domain and pin the address; otherwise use the
+    // address as it is (certificate checks are off, so a name mismatch is harmless).
+    let urlHost = hostBr, resolveArg = '';
+    if (isIpAddr(host) && sni) {
+        urlHost = sni;
+        resolveArg = `--resolve ${shQuote(`${sni}:${port}:${hostBr}`)}`;
+    }
+
+    // %{time_appconnect} is the QUIC handshake completion (curl's ngtcp2 backend),
+    // i.e. exactly one round trip; the request itself is not counted.
+    // --noproxy: a stray http(s)_proxy/ALL_PROXY in the shell must not turn this into
+    // a proxied request; the handshake has to go straight at the node.
+    const cmd = `timeout 12 ${shQuote(MODDIR + '/bin/xhuskydg_helper')} curl --http3-only -k -sS ` +
+        `--noproxy '*' -o /dev/null --connect-timeout 5 --max-time 9 ${resolveArg} ` +
+        `-w '%{time_appconnect}' ${shQuote(`https://${urlHost}:${port}/`)} 2>/dev/null`;
+    const out = await execShellAsync(cmd);
+    const sec = parseFloat(String(out || '').trim());
+    if (!isFinite(sec) || sec <= 0) return -1;
+    return Math.max(1, Math.round(sec * 1000));
+}
+
 // TCPing: one handshake to the node's server. A UDP/QUIC transport (Hysteria2,
 // WireGuard, MASQUE, QUIC-based SS/v2ray-plugin) has no TCP port at all, so it is
 // measured the only way it exists: a real request through the tunnel, the same
@@ -6853,10 +6896,20 @@ async function _runTcping(node, show, fallback) {
     if (!target) { show("N/A", PING_MUTED); return; }
     if (target.udp) {
         const slot = await _acquireUdpProbeSlot();
-        let ms;
-        try { ms = await _probeRealDelay(baseCfgStr, !!fallback); }
-        finally { _releaseUdpProbeSlot(slot); }
-        if (ms >= 0) show(`${ms}ms`, PING_GREEN, t('ping_over_udp'));
+        let ms = -1, titleKey = 'ping_quic_handshake';
+        try {
+            const cfg = JSON.parse(baseCfgStr);
+            ms = await _hy2QuicPing(cfg);
+            if (ms < 0) {                 // obfs / port-hopping mismatch / old helper
+                titleKey = 'ping_over_udp';
+                ms = await _probeRealDelay(baseCfgStr, !!fallback);
+            }
+        } catch (e) {
+            console.warn('[probe] udp latency failed', e);
+        } finally {
+            _releaseUdpProbeSlot(slot);
+        }
+        if (ms >= 0) show(`${ms}ms`, PING_GREEN, t(titleKey));
         else show("?", PING_RED);
         return;
     }
