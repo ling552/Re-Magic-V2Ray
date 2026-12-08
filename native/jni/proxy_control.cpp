@@ -38,6 +38,7 @@ const char* const kVerbs[] = {
     "start_monitor", "stop_monitor", "start_monitor_latency", "stop_monitor_latency",
     "latency_heartbeat", "reset_mobile_network", "log_flush",
     "traffic_poll", "traffic_readonly", "traffic_reset", "traffic_stop", "traffic_start",
+    "traffic_tun",
 };
 
 // Verbs that take arguments: traffic_block <mac>, traffic_unblock <mac>, traffic_limit <mac> <bytes>,
