@@ -250,7 +250,8 @@ build_helper() {
                   -fstack-protector-strong -Wall -Wextra -Wno-override-init
                   "-DMV_XTABLES_LOCK=\"${MV_XTABLES_LOCK}\""
                   "-DMV_XRAY_SHA256=\"${xsha}\"")
-    local cxxflags=(-std=c++17 -Os -ffunction-sections -fdata-sections)
+    local cxxflags=(-std=c++17 -Os -ffunction-sections -fdata-sections
+                    -I native/curl/curl/include -DCURL_STATICLIB)
     local objs=() src o
     for src in native/jni/service/*.c; do
         o="${obj}/$(basename "${src%.c}").o"
