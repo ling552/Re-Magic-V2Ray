@@ -7455,6 +7455,7 @@ const TMON_IP_POLL_MS = 2000;    // Devices sub-tab: iptables snapshot, heavier 
 const TMON_MAX_SAMPLES = 120;    // chart window: 2 minutes at 1 s
 const TMON_MAX_ROWS = 100;
 const TMON_IFACE = 'xraytun0';
+const TMON_TUN_FILE = `${STUB_DIR}/run/traffic_tun`;   // one line written by the service: T <tx> <rx> <devRx> <devTx> <ms>
 let _tmonTimer = null;
 let _tmonBusy = false;
 let _tmonCounting = true;       // root: false = rules removed, the per-device list is empty
@@ -7572,6 +7573,21 @@ function _tmonParse(out) {
     return r;
 }
 
+// One sample of the tunnel's counters: xraytun0's tx / rx, the phone's own totals of every other
+// interface, and the moment the service read them (CLOCK_MONOTONIC, ms). "T -1 -1 ..." while the
+// interface does not exist.
+function _tmonParseTun(out) {
+    const r = { tx: NaN, rx: NaN, devTx: NaN, devRx: NaN, ms: NaN };
+    for (const raw of String(out || '').split('\n')) {
+        const p = raw.trim().split(/\s+/);
+        if (p[0] !== 'T' || p.length < 6) continue;
+        const v = p.slice(1, 6).map(x => parseInt(x, 10));
+        if (v.some(x => !Number.isFinite(x))) continue;
+        [r.tx, r.rx, r.devRx, r.devTx, r.ms] = v;
+    }
+    return r;
+}
+
 // Called when the Traffic tab is opened and whenever its sub-tab changes.
 function startTrafficMonitor() {
     _tmonHist = [];
@@ -7616,14 +7632,14 @@ function pollTraffic() {
         return;
     }
     _tmonBusy = true;
-    const base = `/sys/class/net/${TMON_IFACE}/statistics`;
-    // Missing interface: cat prints nothing, both counters come back NaN.
-    execShell(`cat ${base}/tx_bytes ${base}/rx_bytes 2>/dev/null`, (out) => {
+    // The service reads the two counters and stamps the instant it did; the page only reads that
+    // one line. Cating the counters from here is what made a second of traffic show as a fraction
+    // of itself: the delta was divided by the time between two shell callbacks, while the bytes
+    // had been counted between two reads that were 100 ms or 2 s apart.
+    execShell(`${_tmonVerb('traffic_tun')} >/dev/null 2>&1 && cat '${TMON_TUN_FILE}'`, (out) => {
         _tmonBusy = false;
         if (_activeTrafficTab() !== 'tun' || document.hidden) return;
-        const [tx, rx] = String(out || '').split(/\s+/).map(v => parseInt(v, 10));
-        _tmonApplyTun({ tx: Number.isFinite(tx) ? tx : NaN, rx: Number.isFinite(rx) ? rx : NaN },
-            { iface: TMON_IFACE });
+        _tmonApplyTun(_tmonParseTun(out), { iface: TMON_IFACE });
     });
 }
 
@@ -7661,18 +7677,30 @@ function pollTrafficIps() {
 // ---- Tunnel sub-tab: totals of the tunnel interface, per second
 
 function _tmonApplyTun(sample, meta) {
-    const now = Date.now();
     const haveTun = Number.isFinite(sample.tx) && Number.isFinite(sample.rx) && sample.tx >= 0 && sample.rx >= 0;
+    const haveDev = Number.isFinite(sample.devRx) && Number.isFinite(sample.devTx) && sample.devRx >= 0;
+    // Seconds on the clock the counters were read on. Date.now() only for the non-root path, whose
+    // sample is taken synchronously by the host.
+    const now = Number.isFinite(sample.ms) ? sample.ms / 1000 : Date.now() / 1000;
     const prev = _tmonPrev;
-    const dt = prev ? (now - prev.t) / 1000 : 0;
+    const dt = prev ? now - prev.t : 0;
+    // A poll that came back in the same instant carries nothing new, and one that came back after
+    // a pause would spread the pause's bytes over a single "second". Neither is a rate: the old
+    // baseline stays, so the next sample covers the real span.
+    if (prev && dt < 0.2) return;
 
-    let up = NaN, down = NaN;
-    if (haveTun && prev && prev.haveTun && dt > 0) {
-        // a counter that went backwards (interface recreated / counters reset) counts as 0
-        up = Math.max(0, (sample.tx - prev.tx) / dt);
-        down = Math.max(0, (sample.rx - prev.rx) / dt);
+    let up = NaN, down = NaN, devUp = NaN, devDown = NaN;
+    if (prev && prev.haveTun && haveTun && dt > 0 && dt <= 10 &&
+        sample.tx >= prev.tx && sample.rx >= prev.rx) {          // a counter that went backwards = new interface
+        up = (sample.tx - prev.tx) / dt;
+        down = (sample.rx - prev.rx) / dt;
+        if (prev.haveDev && haveDev && sample.devRx >= prev.devRx && sample.devTx >= prev.devTx) {
+            devDown = (sample.devRx - prev.devRx) / dt;
+            devUp = (sample.devTx - prev.devTx) / dt;
+        }
     }
-    _tmonPrev = { t: now, haveTun, tx: sample.tx, rx: sample.rx };
+    _tmonPrev = { t: now, haveTun, haveDev, tx: sample.tx, rx: sample.rx,
+        devRx: sample.devRx, devTx: sample.devTx };
 
     if (Number.isFinite(up)) {
         _tmonHist.push({ up, down });
@@ -7681,14 +7709,19 @@ function _tmonApplyTun(sample, meta) {
 
     const $ = (id) => document.getElementById(id);
     const set = (id, v) => { const e = $(id); if (e) e.textContent = v; };
-    const ifaceName = meta.iface || (MV_NONROOT ? '—' : TMON_IFACE);
+    const ifaceName = meta.iface || (MV_NONROOT ? '\u2014' : TMON_IFACE);
     set('traffic-iface', ifaceName);
     const dot = $('traffic-status-dot');
     dot && dot.classList.toggle('live', haveTun);
     set('traffic-up-rate', fmtTrafficRate(up));
     set('traffic-down-rate', fmtTrafficRate(down));
-    set('traffic-up-total', haveTun ? fmtTrafficBytes(sample.tx) : '—');
-    set('traffic-down-total', haveTun ? fmtTrafficBytes(sample.rx) : '—');
+    set('traffic-up-total', haveTun ? fmtTrafficBytes(sample.tx) : '\u2014');
+    set('traffic-down-total', haveTun ? fmtTrafficBytes(sample.rx) : '\u2014');
+    // The phone's own rate next to the tunnel's: the same bytes, counted at the other end of the
+    // path. When one is moving and the other is not, the traffic is not going through the tunnel.
+    set('traffic-dev', Number.isFinite(devDown)
+        ? t('traffic_dev_rate', { down: fmtTrafficRate(devDown), up: fmtTrafficRate(devUp) })
+        : '');
 
     let note;
     if (MV_NONROOT) {

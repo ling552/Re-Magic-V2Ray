@@ -98,6 +98,69 @@ static long long read_stat_if(const char *ifn, const char *name)
 }
 static long long read_stat(const char *name) { return read_stat_if(TUN_NAME, name); }
 
+/* ------------------------------------------------------ the Tunnel sub-tab's sample --- */
+
+/* What the phone itself moved, from /proc/net/dev: every interface but lo and the tun, whose
+ * bytes are already on the carrier. 0 when the file cannot be read. */
+static void dev_totals(long long *rx, long long *tx)
+{
+    static char buf[16384];
+    *rx = *tx = 0;
+    if (u_read("/proc/net/dev", buf, sizeof buf) <= 0) return;
+    char *p = buf;
+    for (int h = 0; h < 2 && p; h++) p = strchr(p, '\n');      /* the two header lines */
+    while (p && *p) {
+        char *eol = strchr(p + 1, '\n');
+        if (!eol) break;                                  /* a line cut by the buffer: not counted */
+        char *colon = memchr(p + 1, ':', (size_t)(eol - (p + 1)));
+        if (colon) {
+            char name[32];
+            size_t l = (size_t)(colon - (p + 1));
+            if (l < sizeof name) {
+                memcpy(name, p + 1, l);
+                name[l] = 0;
+                char *s = name, *e = name + l;           /* the name is right-aligned */
+                while (*s == ' ' || *s == '\t') s++;
+                while (e > s && (e[-1] == ' ' || e[-1] == '\t')) *--e = 0;
+                if (strcmp(s, "lo") && strcmp(s, TUN_NAME)) {
+                    long long v[9]; int n = 0;
+                    for (char *q = colon + 1; n < 9 && q < eol; ) {
+                        while (q < eol && (*q == ' ' || *q == '\t')) q++;
+                        if (q >= eol) break;
+                        char *end;
+                        v[n] = strtoll(q, &end, 10);
+                        if (end == q) break;
+                        n++; q = end;
+                    }
+                    if (n == 9) { *rx += v[0]; *tx += v[8]; }     /* bytes, then 8 fields later */
+                }
+            }
+        }
+        p = eol;
+    }
+}
+
+/* The Tunnel sub-tab's whole sample in one line, written atomically to TUN_FILE:
+ *   T <tx> <rx> <devRx> <devTx> <ms>
+ * tx / rx are -1 while xraytun0 does not exist. <ms> is CLOCK_MONOTONIC at the moment the two
+ * counters were read: the page has to divide a delta by the time that really passed between the
+ * two reads, not by the time between the two shell callbacks that carried them. That latency is
+ * 100 ms one second and 2 s the next, which made one second read as a fraction of itself and the
+ * next as a burst - a 12 MB/s "peak" on a 27 Mbit line was that, not traffic. */
+int traffic_tun(void)
+{
+    long long tx = read_stat("tx_bytes"), rx = read_stat("rx_bytes");
+    long long drx, dtx;
+    dev_totals(&drx, &dtx);
+    const char *tmp = TUN_FILE ".tmp";
+    FILE *f = fopen(tmp, "w");
+    if (!f) return -errno;
+    fprintf(f, "T %lld %lld %lld %lld %lld\n", tx, rx, drx, dtx, (long long)u_mono_ms());
+    int rc = (fclose(f) == 0) ? 0 : -errno;
+    if (rc == 0 && rename(tmp, TUN_FILE) != 0) rc = -errno;
+    return rc;
+}
+
 /* hooks: "-j MV2R_HS_UP" from PREROUTING, "-j MV2R_HS_DN" from POSTROUTING */
 #define UP_HOOK() IPT_SPEC(.target = MVT_JUMP, .jump_chain = TM_CHAIN)
 #define DN_HOOK() IPT_SPEC(.target = MVT_JUMP, .jump_chain = RX_CHAIN)
