@@ -5583,6 +5583,18 @@ let _suppressHeaderClick = 0;
 // pointerdown -> 2 s without moving -> _startDragSort. Any release, pointer
 // cancel or move past a finger's wobble drops the timer, so an ordinary tap is
 // never delayed.
+//
+// Once the row is picked up the page must not scroll. Chromium makes a touchmove
+// listener that is added during a gesture passive, so its preventDefault is
+// ignored; the guard therefore has to exist before the finger goes down. This
+// one document-level, non-passive listener stays idle until a drag is active and
+// then cancels the move, which is the only way to win the gesture back from the
+// scroller without disabling scrolling for the whole list.
+let _rowSortActive = 0;
+document.addEventListener('touchmove', (ev) => {
+    if (_rowSortActive && ev.cancelable) ev.preventDefault();
+}, { passive: false, capture: true });
+
 function _attachLongPressSort(el, container, item, itemSelector, opts, ms) {
     let timer = 0, sx = 0, sy = 0, pid = null;
     const stop = () => { if (timer) { clearTimeout(timer); timer = 0; } };
@@ -5594,15 +5606,21 @@ function _attachLongPressSort(el, container, item, itemSelector, opts, ms) {
         const type = ev.pointerType || 'touch';
         timer = setTimeout(() => {
             timer = 0;
-            _suppressHeaderClick = Date.now() + 800;
+            _suppressHeaderClick = Date.now() + 1500;
             try { if (navigator.vibrate) navigator.vibrate(20); } catch (_) { }
             // The pointer is still down on `el`, so the drag loop can take over at
             // once; it only needs the fields below.
-            _startDragSort({
+            const started = _startDragSort({
                 button: 0, pointerType: type, pointerId: pid,
                 clientX: sx, clientY: sy, currentTarget: el,
                 preventDefault() { }, stopPropagation() { }
-            }, container, item, itemSelector, opts);
+            }, container, item, itemSelector, Object.assign({}, opts, {
+                onDone: () => {
+                    // The click that follows the release must not also toggle the row.
+                    _suppressHeaderClick = Date.now() + 400;
+                }
+            }));
+            if (!started) _suppressHeaderClick = 0;
         }, ms);
     });
     el.addEventListener('pointermove', (ev) => {
@@ -5645,10 +5663,12 @@ function _startDragSort(e, container, item, itemSelector, opts) {
     const handle = e.currentTarget;
     const siblings = () => Array.from(container.children).filter(c => c.matches(itemSelector));
     const fromIndex = siblings().indexOf(item);
-    if (fromIndex < 0) return;
+    if (fromIndex < 0) return false;
 
     try { handle.setPointerCapture(e.pointerId); } catch (_) { }
     item.classList.add('drag-sorting');
+    document.documentElement.classList.add('row-sorting');
+    _rowSortActive++;
     if (opts.containerClass) container.classList.add(opts.containerClass);
 
     const scroller = _scrollParentOf(item);
@@ -5705,7 +5725,10 @@ function _startDragSort(e, container, item, itemSelector, opts) {
         document.removeEventListener('pointercancel', onCancel, true);
         try { handle.releasePointerCapture(e.pointerId); } catch (_) { }
         item.classList.remove('drag-sorting');
+        document.documentElement.classList.remove('row-sorting');
+        _rowSortActive = Math.max(0, _rowSortActive - 1);
         if (opts.containerClass) container.classList.remove(opts.containerClass);
+        if (opts.onDone) opts.onDone();
         const toIndex = siblings().indexOf(item);
         if (commit && toIndex !== fromIndex && toIndex >= 0) opts.onDrop(fromIndex, toIndex);
         else if (toIndex !== fromIndex && opts.onCancel) opts.onCancel();
@@ -5717,6 +5740,7 @@ function _startDragSort(e, container, item, itemSelector, opts) {
     document.addEventListener('pointermove', onMove, true);
     document.addEventListener('pointerup', onUp, true);
     document.addEventListener('pointercancel', onCancel, true);
+    return true;
 }
 
 // Moves one routing rule to a new position (drag & drop). The list re-renders
@@ -6171,10 +6195,8 @@ function _buildProcessPickerRow(app, inst) {
     label.className = 'exclude-label';
     const icon = document.createElement('img');
     icon.className = 'exclude-icon';
-    icon.loading = 'lazy';
-    icon.alt = '';
-    icon.src = 'ksu://icon/' + app.packageName;
-    icon.onerror = () => { icon.style.visibility = 'hidden'; icon.onerror = null; };
+    if (typeof _attachAppIcon === 'function') _attachAppIcon(icon, app.packageName);
+    else icon.src = 'ksu://icon/' + app.packageName;
     const text = document.createElement('span');
     text.className = 'exclude-text';
     const name = document.createElement('span');

@@ -2578,11 +2578,21 @@ textarea.pro-config-input {
 }
 .exclude-toolbar-actions { display: flex; gap: 6px; }
 
+/* A long app list scrolls inside this box; containment keeps a row's layout
+   and paint work inside the row instead of re-checking the whole page. */
 .exclude-list-container {
     max-height: 60vh;
     overflow-y: auto;
+    contain: content;
+    -webkit-overflow-scrolling: touch;
 }
-.exclude-row { align-items: center; }
+/* Rows past the viewport skip layout and paint entirely on modern WebView
+   (older ones ignore both lines); the intrinsic size keeps the scrollbar exact. */
+.exclude-row {
+    align-items: center;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 64px;
+}
 .exclude-label {
     display: flex;
     align-items: center;
@@ -3652,10 +3662,16 @@ input.traffic-limit-input { flex: 1; }
 .drag-handle:hover { background: rgba(var(--md-primary-rgb), 0.1); opacity: 1; }
 .drag-handle:active { cursor: grabbing; }
 .routing-rule-reorder { margin: -6px 0 -6px -8px; }
+/* While a row is held for reordering the page must not scroll (or pull to
+   refresh) under the finger; the touchmove preventDefault in main.js stops
+   the scroll itself, this stops the overscroll glow / refresh gesture. */
+html.row-sorting, html.row-sorting body { overscroll-behavior: none; }
+
 .drag-sorting {
     position: relative;
     z-index: 5;
     opacity: .92;
+    touch-action: none;
     box-shadow: var(--md-shadow-3, 0 8px 24px rgba(0,0,0,.35));
     outline: 2px solid var(--md-primary);
     outline-offset: -2px;
@@ -4076,10 +4092,13 @@ header h1 {
 
 
 /* ---- Page motion --------------------------------------------------------- */
-.tab-content.active { animation: mvPageIn .38s cubic-bezier(.2, 0, 0, 1) both; }
+/* Transform + opacity only: animating filter: blur() over a page that holds
+   backdrop-filter cards repaints the whole page every frame, which is what made
+   entering the heavier tabs (the app list) stutter on a phone. */
+.tab-content.active { animation: mvPageIn .3s cubic-bezier(.2, 0, 0, 1) both; }
 @keyframes mvPageIn {
-    from { opacity: 0; transform: translateY(16px) scale(.986); filter: blur(3px); }
-    to   { opacity: 1; transform: none; filter: none; }
+    from { opacity: 0; transform: translateY(12px); }
+    to   { opacity: 1; transform: none; }
 }
 @media (prefers-reduced-motion: reduce) { .tab-content.active { animation: none; } }
 

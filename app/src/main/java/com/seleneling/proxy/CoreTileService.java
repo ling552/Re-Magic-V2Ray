@@ -2,7 +2,6 @@ package com.seleneling.proxy;
 
 import android.app.PendingIntent;
 import android.content.Intent;
-import android.graphics.BitmapFactory;
 import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.Handler;
@@ -109,15 +108,15 @@ public class CoreTileService extends TileService {
         Tile t = getQsTile();
         if (t == null) return;
         t.setLabel(getString(R.string.tile_label));
-        // The tile shows the artwork the user asked for rather than the monochrome
-        // wolf: on Android 10+ the icon can be set here, and a bitmap keeps the
-        // drawing intact on ROMs that render tile icons in colour. Older releases
-        // fall back to the manifest icon (same picture, from drawable-nodpi).
+        // Quick Settings draws the tile icon at 24dp. The product artwork is
+        // white line work on a transparent background: it keeps its shape when
+        // scaled down, whereas the previous opaque white disc collapsed into a
+        // solid dot. The PNG's stroke alpha is lifted so the hairlines do not
+        // fade away at 24dp. (The notification small icon stays the vector
+        // ic_tile: the status bar needs a flat alpha mask.)
         if (Build.VERSION.SDK_INT >= 29) {
             try {
-                android.graphics.Bitmap bm = BitmapFactory.decodeResource(
-                        getResources(), R.drawable.tile_icon);
-                if (bm != null) t.setIcon(Icon.createWithBitmap(bm));
+                t.setIcon(Icon.createWithResource(this, R.drawable.tile_icon));
             } catch (RuntimeException ignored) {
                 // keep whatever the manifest gave us
             }

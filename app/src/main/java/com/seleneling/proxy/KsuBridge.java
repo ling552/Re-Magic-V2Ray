@@ -183,6 +183,56 @@ final class KsuBridge {
         return out.toString();
     }
 
+    // ---- installed apps, off the JS thread ------------------------------------------------------------
+    // getPackagesInfo() above is synchronous: while it runs the WebView cannot paint, and on a phone with
+    // 300+ packages the exclude-apps tab froze for a second or more every time it opened. This variant does
+    // the whole scan once on the worker pool and answers through a JS callback, so the list keeps animating.
+    // The result is cached briefly: re-entering the tab or opening the rule app picker reuses it.
+    private static volatile String sAppsJson;
+    private static volatile long sAppsAt;
+
+    /** ksu.getAllPackagesInfo(callbackName) -> window[callbackName](jsonArray); cached for 60 s. */
+    @JavascriptInterface
+    public void getAllPackagesInfo(final String callback) {
+        if (callback == null || !CB_RE.matcher(callback).matches()) return;
+        final Context app = ctx.getApplicationContext();
+        POOL.execute(() -> {
+            String json = sAppsJson;
+            long now = System.currentTimeMillis();
+            if (json == null || now - sAppsAt > 60_000L) {
+                json = buildAllPackagesInfo(app);
+                sAppsJson = json;
+                sAppsAt = now;
+            }
+            final String js = "window['" + callback + "']&&window['" + callback + "'](" + JSONObject.quote(json) + ")";
+            MAIN.post(() -> web.evaluateJavascript(js, null));
+        });
+    }
+
+    /** One PackageManager pass: label, system flag and uid for every package, owner user only. */
+    private static String buildAllPackagesInfo(Context c) {
+        PackageManager pm = c.getPackageManager();
+        JSONArray out = new JSONArray();
+        List<PackageInfo> list = pm.getInstalledPackages(0);
+        for (PackageInfo pi : list) {
+            if (pi == null) continue;
+            ApplicationInfo ai = pi.applicationInfo;
+            if (ai == null) continue;
+            try {
+                JSONObject o = new JSONObject();
+                o.put("packageName", pi.packageName);
+                o.put("appLabel", String.valueOf(pm.getApplicationLabel(ai)));
+                o.put("versionName", pi.versionName == null ? "" : pi.versionName);
+                o.put("versionCode", pi.versionCode);
+                o.put("isSystem", (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0);
+                o.put("uid", ai.uid);
+                out.put(o);
+            } catch (JSONException ignored) {
+            }
+        }
+        return out.toString();
+    }
+
     /**
      * Geo databases (Routing settings): opens the system file picker and installs the chosen .dat file into
      * location_assets. {@code target} = name to store it as, or "" to keep the file's name. Callback gets

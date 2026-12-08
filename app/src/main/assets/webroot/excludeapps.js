@@ -38,7 +38,9 @@ const _exclude = {
     query: '',
     searchTimer: null,
     applyTimer: null,
-    committing: false
+    committing: false,
+    usersLoaded: false,   // the background merge of other Android users has run
+    cbSeq: 0
 };
 
 // ---------------------------------------------------------------------------
@@ -138,10 +140,65 @@ function _withOtherUsersPm(apps, callback) {
     });
 }
 
-// Installed apps with labels. Prefers the KernelSU package API; falls back to
-// `pm list packages` (no labels, no system flag from the API) if it is
-// unavailable, so the tab is still usable on older WebUI hosts.
-function _loadInstalledApps(callback) {
+// Installed apps with labels. The host app answers getAllPackagesInfo() on a
+// worker thread, so opening the tab no longer blocks the WebView: the old
+// synchronous listPackages()/getPackagesInfo() calls froze it for a second or
+// more on a phone with many packages. Falls back to the KernelSU API and then
+// to `pm list packages` on hosts that do not have the method.
+//
+// skipOtherUsers: hand back the owner's apps immediately; the (slower, root
+// shell) scan for Dual apps / work profiles is merged in afterwards.
+function _loadInstalledApps(callback, skipOtherUsers) {
+    const finish = (apps) => {
+        if (skipOtherUsers) { callback(apps); return; }
+        _withOtherUsers(apps, callback);
+    };
+
+    if (window.ksu && typeof window.ksu.getAllPackagesInfo === 'function') {
+        const name = '_excludeAppsInfo' + (++_exclude.cbSeq);
+        let answered = false;
+        const timer = setTimeout(() => {
+            if (answered) return;
+            answered = true;
+            delete window[name];
+            console.warn('[exclude] getAllPackagesInfo timed out, falling back');
+            _loadInstalledAppsLegacy(finish);
+        }, 8000);
+        window[name] = (json) => {
+            if (answered) return;
+            answered = true;
+            clearTimeout(timer);
+            delete window[name];
+            let apps = [];
+            try {
+                const arr = typeof json === 'string' ? JSON.parse(json) : json;
+                if (Array.isArray(arr)) {
+                    apps = arr.filter(x => x && EXCLUDE_PKG_RE.test(x.packageName))
+                        .map(x => ({
+                            packageName: x.packageName,
+                            appLabel: x.appLabel || x.packageName,
+                            isSystem: x.isSystem === true
+                        }));
+                }
+            } catch (e) {
+                console.warn('[exclude] package JSON unusable', e);
+            }
+            if (!apps.length) { _loadInstalledAppsLegacy(finish); return; }
+            finish(apps);
+        };
+        try {
+            window.ksu.getAllPackagesInfo(name);
+            return;
+        } catch (e) {
+            clearTimeout(timer);
+            delete window[name];
+            console.warn('[exclude] getAllPackagesInfo failed', e);
+        }
+    }
+    _loadInstalledAppsLegacy(finish);
+}
+
+function _loadInstalledAppsLegacy(callback) {
     const names = _ksuCall('listPackages', 'all');
 
     if (Array.isArray(names) && names.length) {
@@ -150,14 +207,14 @@ function _loadInstalledApps(callback) {
         // Chunks are processed on separate ticks so the "loading" indicator keeps painting/animating.
         const step = (i) => {
             if (i >= unique.length) {
-                _withOtherUsers(unique.map(pkg => {
+                callback(unique.map(pkg => {
                     const x = infoByPkg[pkg] || {};
                     return {
                         packageName: pkg,
                         appLabel: x.appLabel || pkg,
                         isSystem: x.isSystem === true
                     };
-                }), callback);
+                }));
                 return;
             }
             const chunk = unique.slice(i, i + 100);
@@ -175,7 +232,7 @@ function _loadInstalledApps(callback) {
         const toList = s => s.split('\n').map(l => l.trim()).filter(n => EXCLUDE_PKG_RE.test(n));
         const user = new Set(toList(userPart));
         const all = Array.from(new Set(toList(allPart)));
-        _withOtherUsers(all.map(pkg => ({ packageName: pkg, appLabel: pkg, isSystem: !user.has(pkg) })), callback);
+        callback(all.map(pkg => ({ packageName: pkg, appLabel: pkg, isSystem: !user.has(pkg) })));
     });
 }
 
@@ -212,9 +269,51 @@ function onExcludeTabOpened() {
                 _collectExcludeUsers();
                 _renderExcludeUserBar();
                 renderExcludeList();
-            });
+                _mergeOtherUsersLater();
+            }, true);
         });
     }, 50);
+}
+
+// Other Android users (Dual apps, work profile, Secure Folder) cost a root
+// shell + app_process round trip; the owner's list is already on screen, so
+// this runs afterwards and redraws only when the list is still at the top.
+function _mergeOtherUsersLater() {
+    if (_exclude.usersLoaded) return;
+    _exclude.usersLoaded = true;
+    _withOtherUsers(_exclude.apps.slice(), (merged) => {
+        _exclude.apps = merged.sort((a, b) =>
+            a.appLabel.localeCompare(b.appLabel, undefined, { sensitivity: 'base' }));
+        _collectExcludeUsers();
+        _renderExcludeUserBar();
+        const box = document.getElementById('exclude-list-container');
+        const atTop = !box || box.scrollTop < 8;
+        if (atTop && !_exclude.query) renderExcludeList();
+        else _syncExcludeChrome();
+    });
+}
+
+// Only the rows on screen ask for an icon: 40 simultaneous ksu://icon loads
+// made the first paint stutter on a cold cache.
+const _iconObserver = ('IntersectionObserver' in window) ? new IntersectionObserver((entries) => {
+    for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        const img = e.target;
+        _iconObserver.unobserve(img);
+        if (img.dataset.pkg) img.src = 'ksu://icon/' + img.dataset.pkg;
+    }
+}, { rootMargin: '160px' }) : null;
+
+function _attachAppIcon(img, pkg) {
+    img.alt = '';
+    img.decoding = 'async';
+    img.onerror = () => { img.style.visibility = 'hidden'; img.onerror = null; };
+    if (_iconObserver) {
+        img.dataset.pkg = pkg;
+        _iconObserver.observe(img);
+    } else {
+        img.src = 'ksu://icon/' + pkg;
+    }
 }
 
 function _parseExcludeList(text) {
@@ -307,10 +406,7 @@ function _buildExcludeRow(app, inst) {
 
     const icon = document.createElement('img');
     icon.className = 'exclude-icon';
-    icon.loading = 'lazy';
-    icon.alt = '';
-    icon.src = 'ksu://icon/' + app.packageName;
-    icon.onerror = () => { icon.style.visibility = 'hidden'; icon.onerror = null; };
+    _attachAppIcon(icon, app.packageName);
 
     const suffix = _instSuffix(inst);
     const text = document.createElement('span');

@@ -72,7 +72,8 @@ public class MainActivity extends Activity {
     private String pendingZipCb;
     private static final Pattern PKG_RE = Pattern.compile("^[A-Za-z0-9_.]+$");
 
-    private final LruCache<String, byte[]> icons = new LruCache<>(400);
+    private final LruCache<String, byte[]> icons = new LruCache<>(800);
+    private final java.util.Set<String> noIcon = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
 
     private FrameLayout root;
     private View welcomeView;
@@ -769,25 +770,29 @@ public class MainActivity extends Activity {
 
     private WebResourceResponse iconResponse(String pkg) {
         if (pkg == null || !PKG_RE.matcher(pkg).matches()) return notFound();
+        if (noIcon.contains(pkg)) return notFound();
         byte[] png = icons.get(pkg);
         if (png == null) {
             try {
                 PackageManager pm = getPackageManager();
                 Drawable d = pm.getApplicationIcon(pkg);
-                int size = 96;
+                // The list draws these at 28-32dp; 72px is enough for 3x and
+                // encodes several times faster than a 96px PNG.
+                int size = 72;
                 Bitmap b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
                 d.setBounds(0, 0, size, size);
                 d.draw(new Canvas(b));
                 ByteArrayOutputStream bo = new ByteArrayOutputStream();
-                b.compress(Bitmap.CompressFormat.PNG, 100, bo);
+                b.compress(Bitmap.CompressFormat.WEBP, 85, bo);
                 b.recycle();
                 png = bo.toByteArray();
                 icons.put(pkg, png);
             } catch (PackageManager.NameNotFoundException | RuntimeException e) {
+                noIcon.add(pkg);   // do not retry a package that has no icon
                 return notFound();
             }
         }
-        return new WebResourceResponse("image/png", null, new ByteArrayInputStream(png));
+        return new WebResourceResponse("image/webp", null, new ByteArrayInputStream(png));
     }
 
     private static WebResourceResponse notFound() {
