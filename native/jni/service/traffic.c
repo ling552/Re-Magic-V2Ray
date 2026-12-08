@@ -46,6 +46,7 @@
 #include "ipt.h"
 #include "netlink.h"
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <ctype.h>
 #include <errno.h>
 #include <net/if.h>
@@ -92,17 +93,42 @@ static bool is_group_addr(int fam, const char *a)
 static long long read_stat_if(const char *ifn, const char *name)
 {
     char path[128], b[40];
+    if (!ifn || !*ifn) return -1;
     snprintf(path, sizeof path, "/sys/class/net/%s/statistics/%s", ifn, name);
     if (u_read(path, b, sizeof b) <= 0) return -1;
     return atoll(b);
 }
-static long long read_stat(const char *name) { return read_stat_if(TUN_NAME, name); }
+
+/* The tun the core actually owns. xraytun0 is what openxtun asks for, but the name is only a request:
+ * if a previous instance still holds it when the new one opens its fd, the kernel hands out the next
+ * free name (xraytun1, ...), and a ROM may rename it. Scanning /sys/class/net for the core's own
+ * prefix finds it; `tun<N>` is the last resort, the name a plain kernel gives a tun device. Returns
+ * the empty string when there is no tun at all - the caller writes -1 counters then. */
+static const char *tun_ifname(char *buf, size_t cap)
+{
+    buf[0] = 0;
+    if (if_nametoindex(TUN_NAME)) { snprintf(buf, cap, "%s", TUN_NAME); return buf; }
+    DIR *d = opendir("/sys/class/net");
+    if (!d) return buf;
+    char best[IF_NAMESIZE] = "";
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        bool xr = !strncmp(e->d_name, "xraytun", 7);
+        bool tn = !strncmp(e->d_name, "tun", 3);
+        if ((!xr && !tn) || strlen(e->d_name) >= sizeof best) continue;
+        if (!best[0] || (xr && strncmp(best, "xraytun", 7) != 0))
+            snprintf(best, sizeof best, "%s", e->d_name);
+    }
+    closedir(d);
+    snprintf(buf, cap, "%s", best);
+    return buf;
+}
 
 /* ------------------------------------------------------ the Tunnel sub-tab's sample --- */
 
 /* What the phone itself moved, from /proc/net/dev: every interface but lo and the tun, whose
  * bytes are already on the carrier. 0 when the file cannot be read. */
-static void dev_totals(long long *rx, long long *tx)
+static void dev_totals(const char *skip, long long *rx, long long *tx)
 {
     static char buf[16384];
     *rx = *tx = 0;
@@ -122,7 +148,7 @@ static void dev_totals(long long *rx, long long *tx)
                 char *s = name, *e = name + l;           /* the name is right-aligned */
                 while (*s == ' ' || *s == '\t') s++;
                 while (e > s && (e[-1] == ' ' || e[-1] == '\t')) *--e = 0;
-                if (strcmp(s, "lo") && strcmp(s, TUN_NAME)) {
+                if (strcmp(s, "lo") && strcmp(s, skip)) {
                     long long v[9]; int n = 0;
                     for (char *q = colon + 1; n < 9 && q < eol; ) {
                         while (q < eol && (*q == ' ' || *q == '\t')) q++;
@@ -141,21 +167,25 @@ static void dev_totals(long long *rx, long long *tx)
 }
 
 /* The Tunnel sub-tab's whole sample in one line, written atomically to TUN_FILE:
- *   T <tx> <rx> <devRx> <devTx> <ms>
- * tx / rx are -1 while xraytun0 does not exist. <ms> is CLOCK_MONOTONIC at the moment the two
- * counters were read: the page has to divide a delta by the time that really passed between the
- * two reads, not by the time between the two shell callbacks that carried them. That latency is
- * 100 ms one second and 2 s the next, which made one second read as a fraction of itself and the
- * next as a burst - a 12 MB/s "peak" on a 27 Mbit line was that, not traffic. */
+ *   T <tx> <rx> <devRx> <devTx> <ms> <iface>
+ * tx / rx are -1 while no tun exists; <iface> is "-" then, otherwise the name the core's tun really
+ * has (see tun_ifname - xraytun0 is a request, not a guarantee). <ms> is CLOCK_MONOTONIC at the
+ * moment the two counters were read: the page has to divide a delta by the time that really passed
+ * between the two reads, not by the time between the two shell callbacks that carried them. That
+ * latency is 100 ms one second and 2 s the next, which made one second read as a fraction of itself
+ * and the next as a burst - a 12 MB/s "peak" on a 27 Mbit line was that, not traffic. */
 int traffic_tun(void)
 {
-    long long tx = read_stat("tx_bytes"), rx = read_stat("rx_bytes");
+    char ifn[IF_NAMESIZE];
+    tun_ifname(ifn, sizeof ifn);
+    long long tx = read_stat_if(ifn, "tx_bytes"), rx = read_stat_if(ifn, "rx_bytes");
     long long drx, dtx;
-    dev_totals(&drx, &dtx);
+    dev_totals(ifn, &drx, &dtx);
     const char *tmp = TUN_FILE ".tmp";
     FILE *f = fopen(tmp, "w");
     if (!f) return -errno;
-    fprintf(f, "T %lld %lld %lld %lld %lld\n", tx, rx, drx, dtx, (long long)u_mono_ms());
+    fprintf(f, "T %lld %lld %lld %lld %lld %s\n", tx, rx, drx, dtx, (long long)u_mono_ms(),
+            ifn[0] ? ifn : "-");
     int rc = (fclose(f) == 0) ? 0 : -errno;
     if (rc == 0 && rename(tmp, TUN_FILE) != 0) rc = -errno;
     return rc;
@@ -548,7 +578,9 @@ int traffic_poll(bool counting)
     const char *tmp = TRAFFIC_FILE ".tmp";
     FILE *f = fopen(tmp, "w");
     if (!f) return -errno;
-    long long tx = read_stat("tx_bytes"), rx = read_stat("rx_bytes");
+    char ifn[IF_NAMESIZE];
+    tun_ifname(ifn, sizeof ifn);
+    long long tx = read_stat_if(ifn, "tx_bytes"), rx = read_stat_if(ifn, "rx_bytes");
     fprintf(f, "T %lld %lld\n", tx, rx);
     bool on = traffic_enabled();
     fprintf(f, "O %d\n", on ? 1 : 0);

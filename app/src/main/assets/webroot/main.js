@@ -7455,7 +7455,15 @@ const TMON_IP_POLL_MS = 2000;    // Devices sub-tab: iptables snapshot, heavier 
 const TMON_MAX_SAMPLES = 120;    // chart window: 2 minutes at 1 s
 const TMON_MAX_ROWS = 100;
 const TMON_IFACE = 'xraytun0';
-const TMON_TUN_FILE = `${STUB_DIR}/run/traffic_tun`;   // one line written by the service: T <tx> <rx> <devRx> <devTx> <ms>
+const TMON_TUN_FILE = `${STUB_DIR}/run/traffic_tun`;   // one line written by the service: T <tx> <rx> <devRx> <devTx> <ms> <iface>
+// The applet binary lives in the module, not in the APK: an APK updated without reflashing the zip
+// still has the older `proxy_control`, whose verb list knows nothing about traffic_tun. This reads the
+// same counters, with the same clock, in one shell: /proc/uptime and the two sysfs files are all read
+// inside that one call, so the delta is still divided by the time that really passed between reads.
+// `xraytun0` is only what openxtun asks for; a name already held by a dying instance is not granted, so
+// the scan picks whatever the core's tun is really called (xraytun<N>, then tun<N> as a last resort).
+const _TMON_TUN_SYS = `IF=""; for n in $(ls /sys/class/net); do case "$n" in xraytun*) IF="$n";; tun*) [ -n "$IF" ] || IF="$n";; esac; done; MS=$(awk '{printf "%.0f", $1*1000}' /proc/uptime 2>/dev/null); RX=-1; TX=-1; if [ -n "$IF" ]; then RX=$(cat "/sys/class/net/$IF/statistics/rx_bytes" 2>/dev/null) || RX=-1; TX=$(cat "/sys/class/net/$IF/statistics/tx_bytes" 2>/dev/null) || TX=-1; fi; set -- $(awk -v skip="$IF" 'NR>2 { gsub(/:/, " "); if ($1 != "lo" && $1 != skip) { r += $2; t += $10 } } END { printf "%d %d\\n", r, t }' /proc/net/dev 2>/dev/null); echo "T \${TX:--1} \${RX:--1} \${1:--1} \${2:--1} \${MS:-0} \${IF:--}"`;
+let _tmonTunSvc = null;         // null = untried, true = the module answers traffic_tun, false = read sysfs
 let _tmonTimer = null;
 let _tmonBusy = false;
 let _tmonCounting = true;       // root: false = rules removed, the per-device list is empty
@@ -7577,13 +7585,18 @@ function _tmonParse(out) {
 // interface, and the moment the service read them (CLOCK_MONOTONIC, ms). "T -1 -1 ..." while the
 // interface does not exist.
 function _tmonParseTun(out) {
-    const r = { tx: NaN, rx: NaN, devTx: NaN, devRx: NaN, ms: NaN };
+    const r = { tx: NaN, rx: NaN, devTx: NaN, devRx: NaN, ms: NaN, iface: '', up: null, seen: false };
     for (const raw of String(out || '').split('\n')) {
         const p = raw.trim().split(/\s+/);
-        if (p[0] !== 'T' || p.length < 6) continue;
-        const v = p.slice(1, 6).map(x => parseInt(x, 10));
-        if (v.some(x => !Number.isFinite(x))) continue;
-        [r.tx, r.rx, r.devRx, r.devTx, r.ms] = v;
+        if (p[0] === 'T' && p.length >= 6) {
+            const v = p.slice(1, 6).map(x => parseInt(x, 10));
+            if (v.some(x => !Number.isFinite(x))) continue;
+            [r.tx, r.rx, r.devRx, r.devTx, r.ms] = v;
+            r.iface = (p[6] && p[6] !== '-') ? p[6] : '';
+            r.seen = true;
+        } else if (p[0] === 'S' && (p[1] === '0' || p[1] === '1')) {
+            r.up = p[1] === '1';
+        }
     }
     return r;
 }
@@ -7636,10 +7649,28 @@ function pollTraffic() {
     // one line. Cating the counters from here is what made a second of traffic show as a fraction
     // of itself: the delta was divided by the time between two shell callbacks, while the bytes
     // had been counted between two reads that were 100 ms or 2 s apart.
-    execShell(`${_tmonVerb('traffic_tun')} >/dev/null 2>&1 && cat '${TMON_TUN_FILE}'`, (out) => {
+    pollTrafficSample((sample) => {
         _tmonBusy = false;
         if (_activeTrafficTab() !== 'tun' || document.hidden) return;
-        _tmonApplyTun(_tmonParseTun(out), { iface: TMON_IFACE });
+        _tmonApplyTun(sample, { iface: sample.iface || TMON_IFACE, up: sample.up });
+    });
+}
+
+// One tunnel sample. The service's own verb is preferred (one pipe round-trip); when the module does
+// not have it - an APK updated without a reflash - the sysfs read answers the same question, and the
+// tab stays on that path for as long as it is open. The trailing probe says whether the service is up,
+// so "no interface" can be told apart from "the proxy is stopped".
+function pollTrafficSample(done) {
+    const probe = `[ -p '${STUB_DIR}/run/control.pipe' ] && echo 'S 1' || echo 'S 0'`;
+    if (_tmonTunSvc === false) {
+        execShell(`${_TMON_TUN_SYS}; ${probe}`, (out) => done(_tmonParseTun(out)));
+        return;
+    }
+    execShell(`${_tmonVerb('traffic_tun')} >/dev/null 2>&1 && cat '${TMON_TUN_FILE}'; ${probe}`, (out) => {
+        const s = _tmonParseTun(out);
+        if (s.seen) { _tmonTunSvc = true; done(s); return; }
+        _tmonTunSvc = false;
+        execShell(`${_TMON_TUN_SYS}; ${probe}`, (out2) => done(_tmonParseTun(out2)));
     });
 }
 
@@ -7723,13 +7754,39 @@ function _tmonApplyTun(sample, meta) {
         ? t('traffic_dev_rate', { down: fmtTrafficRate(devDown), up: fmtTrafficRate(devUp) })
         : '');
 
+    // What the wire carried minus what the tunnel carried: the part that never went through it. The
+    // wire also carries the tunnel's own encrypted bytes, so a few percent is framing overhead; a
+    // larger difference is traffic that took the direct path (an excluded app, a mode that leaves one
+    // network out, or the app's own downloads).
+    const splitEl = $('traffic-split');
+    if (splitEl) {
+        let line = '';
+        if (Number.isFinite(devDown) && Number.isFinite(down) && devDown > 0) {
+            const dd = Math.max(0, devDown - down);
+            const du = (Number.isFinite(devUp) && Number.isFinite(up)) ? Math.max(0, devUp - up) : NaN;
+            const pct = Math.round(100 * dd / devDown);
+            line = pct > 10
+                ? t('traffic_split_bypass', { down: fmtTrafficRate(dd), up: fmtTrafficRate(du), pct: String(pct) })
+                : t('traffic_split_all', { pct: String(pct) });
+            const why = [];
+            if (advSettings.excludeApps) why.push(t('traffic_split_exclude'));
+            const mode = Number(advSettings.networkMode) | 0;
+            if (mode === 1) why.push(t('traffic_mode_wifi'));
+            else if (mode === 2) why.push(t('traffic_mode_mobile'));
+            if (why.length) line += ' \u00b7 ' + why.join(' \u00b7 ');
+        }
+        splitEl.textContent = line;
+    }
+
     let note;
     if (MV_NONROOT) {
         if (meta.unsupported || !meta.iface) note = t('traffic_vpn_off');
         else if (!haveTun) note = t('traffic_unsupported', { iface: meta.iface });
         else note = t('traffic_note_nonroot', { iface: meta.iface });
     } else if (!haveTun) {
-        note = t('traffic_iface_missing', { iface: ifaceName });
+        note = meta.up === false
+            ? t('traffic_iface_missing', { iface: ifaceName })
+            : t('traffic_iface_stale', { iface: ifaceName });
     } else {
         note = t('traffic_note_tun', { iface: ifaceName });
     }
