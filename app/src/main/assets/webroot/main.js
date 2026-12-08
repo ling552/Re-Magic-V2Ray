@@ -6570,6 +6570,28 @@ const OBS_WAIT_MS = 12000;
 const _nodeTestSlotBusy = new Array(NODE_TEST_SLOTS).fill(false);
 const _nodeTestSlotWaiters = [];
 
+// A UDP/QUIC node has no TCP handshake to time, so its latency is measured by starting
+// a throwaway core and reading the observatory. That costs a process per node, so it
+// gets a much smaller pool than the ordinary probe slots: 16 cores at once would swamp
+// a phone, while 4 keeps a whole-category run moving.
+const UDP_PROBE_CONCURRENCY = 4;
+const _udpProbeSlotBusy = new Array(UDP_PROBE_CONCURRENCY).fill(false);
+const _udpProbeSlotWaiters = [];
+
+function _acquireUdpProbeSlot() {
+    for (let i = 0; i < UDP_PROBE_CONCURRENCY; i++) {
+        if (!_udpProbeSlotBusy[i]) { _udpProbeSlotBusy[i] = true; return Promise.resolve(i); }
+    }
+    return new Promise(resolve => _udpProbeSlotWaiters.push(resolve));
+}
+
+function _releaseUdpProbeSlot(slot) {
+    if (slot < 0 || slot >= UDP_PROBE_CONCURRENCY) return;
+    const next = _udpProbeSlotWaiters.shift();
+    if (next) next(slot);
+    else _udpProbeSlotBusy[slot] = false;
+}
+
 function _acquireTestSlot() {
     for (let i = 0; i < NODE_TEST_SLOTS; i++) {
         if (!_nodeTestSlotBusy[i]) { _nodeTestSlotBusy[i] = true; return Promise.resolve(i); }
@@ -6806,26 +6828,38 @@ const _runningCategoryTests = new Set();   // "<mode>\0<category>"
 
 function _pingKey(category, nodeId) { return category + '\u0000' + nodeId; }
 
-function _setPingResult(category, nodeId, text, color) {
-    const r = { text, color };
+function _setPingResult(category, nodeId, text, color, title) {
+    const r = { text, color, title: title || '' };
     _probeResults.set(_pingKey(category, nodeId), r);
     const span = document.getElementById(`ping-${category}-${nodeId}`);
-    if (span) { span.innerText = r.text; span.style.color = r.color; }
+    if (span) { span.innerText = r.text; span.style.color = r.color; span.title = r.title; }
 }
 
 function _restorePingResult(span, category, nodeId) {
     const r = _probeResults.get(_pingKey(category, nodeId));
-    if (r) { span.innerText = r.text; span.style.color = r.color; }
+    if (r) { span.innerText = r.text; span.style.color = r.color; span.title = r.title || ''; }
 }
 
-// TCPing: one handshake to the node's server. UDP-based nodes have no TCP port to time -> N/A.
-async function _runTcping(node, show) {
+// TCPing: one handshake to the node's server. A UDP/QUIC transport (Hysteria2,
+// WireGuard, MASQUE, QUIC-based SS/v2ray-plugin) has no TCP port at all, so it is
+// measured the only way it exists: a real request through the tunnel, the same
+// observatory probe "Check HTTP" uses. N/A stays for configs with no dialable target.
+async function _runTcping(node, show, fallback) {
     let baseCfgStr, target;
     try {
         baseCfgStr = _resolveNodeConfigStr(node);
         target = _nodeProbeTarget(JSON.parse(baseCfgStr));
     } catch (e) { show("?", PING_RED); return; }
-    if (!target || target.udp) { show("N/A", PING_MUTED); return; }
+    if (!target) { show("N/A", PING_MUTED); return; }
+    if (target.udp) {
+        const slot = await _acquireUdpProbeSlot();
+        let ms;
+        try { ms = await _probeRealDelay(baseCfgStr, !!fallback); }
+        finally { _releaseUdpProbeSlot(slot); }
+        if (ms >= 0) show(`${ms}ms`, PING_GREEN, t('ping_over_udp'));
+        else show("?", PING_RED);
+        return;
+    }
     const host = await _resolveDialHosts(baseCfgStr, target);
     const ms = await _tcpPing(host, target.port, TCPING_TIMEOUT_MS);
     if (ms >= 0) show(`${ms}ms`, PING_GREEN); else show("?", PING_RED);
@@ -6868,6 +6902,17 @@ async function _runObsProbe(baseCfgStr, probeUrl) {
     }
 }
 
+// One real request through the node, measured by the observatory. Tries the second URL
+// only when asked (the per-node menu does, a category run does not). Returns ms or -1.
+async function _probeRealDelay(baseCfgStr, fallback) {
+    const urls = fallback ? [DELAY_TEST_URL, DELAY_TEST_URL2] : [DELAY_TEST_URL];
+    for (const url of urls) {
+        const ms = await _runObsProbe(baseCfgStr, url);
+        if (ms >= 0) return ms;
+    }
+    return -1;
+}
+
 // Check HTTP (real delay): TCP pre-check, then the observatory probe (see the block comment above).
 async function _runRealDelay(node, show, fallback) {
     let baseCfgStr, target;
@@ -6881,12 +6926,7 @@ async function _runRealDelay(node, show, fallback) {
         if (await _tcpPing(host, target.port, TCPING_TIMEOUT_MS) < 0) { show("?", PING_RED); return; }
     }
 
-    const urls = fallback ? [DELAY_TEST_URL, DELAY_TEST_URL2] : [DELAY_TEST_URL];
-    let ms = -1;
-    for (const url of urls) {
-        ms = await _runObsProbe(baseCfgStr, url);
-        if (ms >= 0) break;
-    }
+    const ms = await _probeRealDelay(baseCfgStr, !!fallback);
     if (ms >= 0) show(`${ms}ms`, PING_GREEN); else show("?", PING_RED);
 }
 
@@ -6939,12 +6979,12 @@ async function _execNodeProbe(node, category, mode, opts = {}) {
     const key = _pingKey(category, node.id);
     const run = ++_probeRunCounter;
     _probeRun.set(key, run);
-    const show = (text, color) => {
-        if (_probeRun.get(key) === run) _setPingResult(category, node.id, text, color);
+    const show = (text, color, title) => {
+        if (_probeRun.get(key) === run) _setPingResult(category, node.id, text, color, title);
     };
     show("...", PING_MUTED);
     try {
-        if (mode === 'tcp') await _runTcping(node, show);
+        if (mode === 'tcp') await _runTcping(node, show, !!opts.fallback);
         else if (mode === 'http') await _runRealDelay(node, show, !!opts.fallback);
         else await _runIpCheck(node, show);
     } catch (e) {

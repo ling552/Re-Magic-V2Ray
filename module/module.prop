@@ -1,7 +1,7 @@
 id=magic_v2ray
 name=Re Magic V2Ray
-version=v6.2.4
-versionCode=233
+version=v6.2.5
+versionCode=234
 author=ling552
 description=Re Magic V2Ray - a system-level transparent proxy routing engine using Xray-core
 updateJson=https://raw.githubusercontent.com/ling552/Re-Magic-V2Ray/main/update.json

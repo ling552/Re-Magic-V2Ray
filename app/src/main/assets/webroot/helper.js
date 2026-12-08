@@ -1272,6 +1272,8 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
             const c = JSON.parse(vmessJson);
             if (!c) throw new Error("Cannot parse VMESS Base64");
             
+            const vmessSec = ((c.tls || 'none').toLowerCase() === 'xtls')
+                ? 'tls' : (c.tls || 'none').toLowerCase();
             outbound = {
                 tag: "proxy",
                 protocol: "vmess",
@@ -1286,13 +1288,13 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
                     }]
                 },
                 streamSettings: {
-                    network: c.net || "tcp",
-                    security: c.tls || "none",
+                    network: (c.net || "tcp").toLowerCase(),
+                    security: vmessSec,
                     sockopt: { mark: 255, "dialerProxy": "direct" }
                 }
             };
 
-            if (c.tls === 'tls') {
+            if (vmessSec === 'tls') {
                 outbound.streamSettings.tlsSettings = {
                     serverName: c.sni || "",
                     alpn: c.alpn ? c.alpn.split(',') : undefined,
@@ -1306,7 +1308,7 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
                 }
             }
 
-            const vmessNet = c.net || "tcp";
+            const vmessNet = (c.net || "tcp").toLowerCase();
 
             if (vmessNet === 'tcp') {
                 if (c.type && c.type !== 'none') {
@@ -1344,9 +1346,27 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
                 if (c.extra) { try { Object.assign(xhttpSettings, typeof c.extra === 'string' ? JSON.parse(c.extra) : c.extra); } catch(e) {} }
                 outbound.streamSettings.xhttpSettings = xhttpSettings;
             } else if (vmessNet === 'h2' || vmessNet === 'http') {
-                outbound.streamSettings.httpSettings = {
+                // H2 transport was removed from Xray-core; XHTTP stream-one is its
+                // replacement, and a config carrying httpSettings would not load.
+                outbound.streamSettings.network = 'xhttp';
+                outbound.streamSettings.xhttpSettings = {
                     path: c.path || "/",
-                    host: c.host ? c.host.split(',').map(h => h.trim()) : []
+                    host: c.host || "",
+                    mode: 'stream-one'
+                };
+            } else if (vmessNet === 'quic') {
+                // QUIC transport was removed from Xray-core; XHTTP stream-one over H3
+                // replaces it so the link still yields a loadable config.
+                outbound.streamSettings.network = 'xhttp';
+                if (outbound.streamSettings.security === 'none') outbound.streamSettings.security = 'tls';
+                if (!outbound.streamSettings.tlsSettings) {
+                    outbound.streamSettings.tlsSettings = { serverName: c.sni || "" };
+                }
+                outbound.streamSettings.tlsSettings.alpn = ['h3'];
+                outbound.streamSettings.xhttpSettings = {
+                    path: c.path || "/",
+                    host: c.host || "",
+                    mode: 'stream-one'
                 };
             } else if (vmessNet === 'grpc') {
                 outbound.streamSettings.grpcSettings = {
@@ -1354,23 +1374,30 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
                     multiMode: c.mode === 'multi',
                     ...(c.authority ? { authority: c.authority } : {})
                 };
-            } else if (vmessNet === 'quic') {
-                outbound.streamSettings.quicSettings = {
-                    header: { type: c.type || "none" }
-                };
             }
         }
-        else if (uri.startsWith('vless://') || uri.startsWith('trojan://')) {
+        else if (uri.startsWith('vless://') || uri.startsWith('trojan://') || uri.startsWith('trojan-go://')) {
+            // trojan-go shares trojan's URI shape (same ws/grpc/path/host params), so
+            // the same branch builds it; only the scheme on the link differs.
             const proto = uri.startsWith('vless://') ? 'vless' : 'trojan';
             // Fix parser on old Chrome
-            const fakeHttpUri = uri.replace(/^(vless|trojan):\/\//i, 'https://');
+            const fakeHttpUri = uri.replace(/^(vless|trojan-go|trojan):\/\//i, 'https://');
             const u = new URL(fakeHttpUri);
             const p = new URLSearchParams(u.search);
             const user = decodeURIComponent(u.username);
             const host = unwrapIPv6(u.hostname);
             const port = +u.port || 443;
-            const net = p.get('type') || 'tcp';
-            const sec = p.get('security') || 'none';
+            const net = (p.get('type') || 'tcp').toLowerCase();
+            const rawSec = (p.get('security') || 'none').toLowerCase();
+            // Older links spell the TLS layer "xtls" and rely on flow=... for the
+            // splice mode. Xray-core carries that as TLS + flow, and vision is the only
+            // splice mode left: xtls-rprx-direct / -splice would make the config refuse
+            // to load, so those (and a bare xtls link) migrate to vision.
+            const sec = rawSec === 'xtls' ? 'tls' : rawSec;
+            const flowRaw = p.get('flow') || '';
+            const xtlsFlow = /^xtls-rprx-vision(-udp443)?$/.test(flowRaw)
+                ? flowRaw
+                : ((flowRaw || rawSec === 'xtls') ? 'xtls-rprx-vision' : undefined);
 
             outbound = {
                 tag: "proxy",
@@ -1381,7 +1408,7 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
                     // outbound-side counterpart of the inbound `decryption`
                     // field. Empty/absent means the feature is off — same as
                     // the previous hardcoded "none".
-                    : { vnext: [{ address: host, port, users: [{ id: user, encryption: p.get('encryption') || "none", flow: p.get('flow') || undefined }] }] },
+                    : { vnext: [{ address: host, port, users: [{ id: user, encryption: p.get('encryption') || "none", flow: xtlsFlow }] }] },
                 streamSettings: { 
                     network: net, 
                     security: sec,
@@ -1456,9 +1483,27 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
                 if (extra) { try { Object.assign(xhttpSettings, JSON.parse(extra)); } catch(e) {} }
                 outbound.streamSettings.xhttpSettings = xhttpSettings;
             } else if (net === 'h2' || net === 'http') {
-                outbound.streamSettings.httpSettings = {
+                // Xray-core removed the standalone H2 transport; XHTTP stream-one over
+                // H2 replaces it. Emitting httpSettings would make the whole config
+                // refuse to load, so the link is carried on the replacement transport.
+                outbound.streamSettings.network = 'xhttp';
+                outbound.streamSettings.xhttpSettings = {
                     path: p.get('path') || "/",
-                    host: p.get('host') ? p.get('host').split(',').map(h => h.trim()) : []
+                    host: p.get('host') || "",
+                    mode: 'stream-one'
+                };
+            } else if (net === 'quic') {
+                // QUIC transport was removed as well; XHTTP stream-one over H3 replaces it.
+                outbound.streamSettings.network = 'xhttp';
+                if (outbound.streamSettings.security === 'none') outbound.streamSettings.security = 'tls';
+                if (!outbound.streamSettings.tlsSettings) {
+                    outbound.streamSettings.tlsSettings = { serverName: p.get('sni') || "" };
+                }
+                outbound.streamSettings.tlsSettings.alpn = ['h3'];
+                outbound.streamSettings.xhttpSettings = {
+                    path: p.get('path') || "/",
+                    host: p.get('host') || "",
+                    mode: 'stream-one'
                 };
             } else if (net === 'grpc') {
                 outbound.streamSettings.grpcSettings = {
@@ -1562,8 +1607,8 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
                     // vless/trojan): ?type=...&security=...&... — supports the full
                     // range of Xray transports (tcp/kcp/ws/httpupgrade/xhttp/h2/grpc)
                     // and security layers (tls/reality) for Shadowsocks outbounds.
-                    const net = netType || 'tcp';
-                    const sec = ssParams.get('security') || 'none';
+                    const net = (netType || 'tcp').toLowerCase();
+                    const sec = (ssParams.get('security') || 'none').toLowerCase();
                     outbound.streamSettings.network = net;
                     outbound.streamSettings.security = sec;
 
@@ -1634,9 +1679,25 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
                         if (extra) { try { Object.assign(xhttpSettings, JSON.parse(extra)); } catch(e) {} }
                         outbound.streamSettings.xhttpSettings = xhttpSettings;
                     } else if (net === 'h2' || net === 'http') {
-                        outbound.streamSettings.httpSettings = {
+                        // H2 transport was removed from Xray-core; XHTTP stream-one replaces it.
+                        outbound.streamSettings.network = 'xhttp';
+                        outbound.streamSettings.xhttpSettings = {
                             path: ssParams.get('path') || "/",
-                            host: ssParams.get('host') ? ssParams.get('host').split(',').map(h => h.trim()) : []
+                            host: ssParams.get('host') || "",
+                            mode: 'stream-one'
+                        };
+                    } else if (net === 'quic') {
+                        // QUIC transport was removed; XHTTP stream-one over H3 replaces it.
+                        outbound.streamSettings.network = 'xhttp';
+                        if (outbound.streamSettings.security === 'none') outbound.streamSettings.security = 'tls';
+                        if (!outbound.streamSettings.tlsSettings) {
+                            outbound.streamSettings.tlsSettings = { serverName: ssParams.get('sni') || "" };
+                        }
+                        outbound.streamSettings.tlsSettings.alpn = ['h3'];
+                        outbound.streamSettings.xhttpSettings = {
+                            path: ssParams.get('path') || "/",
+                            host: ssParams.get('host') || "",
+                            mode: 'stream-one'
                         };
                     } else if (net === 'grpc') {
                         outbound.streamSettings.grpcSettings = {
@@ -1668,14 +1729,18 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
                                     pOpts[seg.substring(0, eqIdx)] = seg.substring(eqIdx + 1);
                                 }
                             }
-                            const pluginNet = pOpts.mode === 'quic' ? 'quic' : 'ws';
+                            // v2ray-plugin's quic mode rode the QUIC transport, which
+                            // Xray-core removed; its replacement is XHTTP stream-one
+                            // over H3. websocket mode is unchanged.
+                            const pluginNet = pOpts.mode === 'quic' ? 'xhttp' : 'ws';
                             outbound.streamSettings.network = pluginNet;
-                            if (pOpts.tls) {
+                            if (pOpts.tls || pluginNet === 'xhttp') {
                                 outbound.streamSettings.security = 'tls';
                                 outbound.streamSettings.tlsSettings = {
                                     serverName: pOpts.host || ssHost
                                     // "allowInsecure" was removed by Xray-core; never emit it into config.json.
                                 };
+                                if (pluginNet === 'xhttp') outbound.streamSettings.tlsSettings.alpn = ['h3'];
                             }
                             if (pluginNet === 'ws') {
                                 outbound.streamSettings.wsSettings = {
@@ -1683,9 +1748,11 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
                                     headers: pOpts.host ? { Host: pOpts.host } : {},
                                     heartbeatPeriod: 30
                                 };
-                            } else if (pluginNet === 'quic') {
-                                outbound.streamSettings.quicSettings = {
-                                    header: { type: 'none' }
+                            } else {
+                                outbound.streamSettings.xhttpSettings = {
+                                    path: pOpts.path || '/',
+                                    host: pOpts.host || '',
+                                    mode: 'stream-one'
                                 };
                             }
                         }
@@ -1755,11 +1822,19 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
             }
 
             const insecure = p.get('insecure') === '1' || p.get('allowInsecure') === '1';
+            // Xray-core removed "allowInsecure": emitting it makes the whole config
+            // refuse to load (true) or is dead weight (false). A self-signed server is
+            // accepted through pinSHA256/pcs below, which is what the core's own
+            // migration notice asks for; with neither pin nor a CA-signed cert the
+            // connection fails at TLS instead of taking the config down with it.
             const hyTlsSettings = {
-                allowInsecure: insecure,
                 serverName: p.get('sni') || p.get('peer') || hyHost,
                 alpn: ['h3']
             };
+            if (insecure && !(p.get('pinSHA256') || p.get('pcs')) && !p.get('vcn')) {
+                console.warn('[hy2] insecure=1 without pinSHA256/pcs: the certificate is verified against the system roots');
+            }
+            if (p.get('vcn')) hyTlsSettings.verifyPeerCertByName = p.get('vcn');
             const hyAlpn = p.get('alpn');
             if (hyAlpn) hyTlsSettings.alpn = hyAlpn.split(',').map(s => s.trim()).filter(Boolean);
             if (p.get('ech')) hyTlsSettings.echConfigList = p.get('ech');
@@ -1897,9 +1972,10 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
                 }
             };
         }
-        else if (uri.startsWith('socks://') || uri.startsWith('socks5://')) {
-            // Fix parser on old Chrome
-            const fakeHttpUri = uri.replace(/^(socks5|socks):\/\//i, 'https://');
+        else if (uri.startsWith('socks://') || uri.startsWith('socks5://') || uri.startsWith('socks5h://')) {
+            // Fix parser on old Chrome. socks5h is the same SOCKS5 hop with remote
+            // DNS, which is exactly how Xray's socks outbound resolves anyway.
+            const fakeHttpUri = uri.replace(/^(socks5h|socks5|socks):\/\//i, 'https://');
             const u = new URL(fakeHttpUri);
             
             outbound = {
