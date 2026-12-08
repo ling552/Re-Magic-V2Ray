@@ -1298,7 +1298,8 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
                 outbound.streamSettings.tlsSettings = {
                     serverName: c.sni || "",
                     alpn: c.alpn ? c.alpn.split(',') : undefined,
-                    // "allowInsecure" was removed by Xray-core; never emit it into config.json.
+                    ...((c.allowInsecure === true || c.allowInsecure === 'true' ||
+                        c.insecure === true || c.insecure === '1') ? { allowInsecure: true } : {}),
                     ...(c.ech ? { echConfigList: c.ech } : {}),
                     ...(c.vcn ? { verifyPeerCertByName: c.vcn } : {})
                 };
@@ -1431,7 +1432,9 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
                         serverName: p.get('sni') || "",
                         alpn: p.get('alpn') ? p.get('alpn').split(',') : undefined,
                         fingerprint: p.get('fp') || undefined,
-                        // "allowInsecure" was removed by Xray-core; never emit it into config.json.
+                        ...((p.get('allowInsecure') === '1' || p.get('allowInsecure') === 'true' ||
+                            p.get('insecure') === '1' || p.get('insecure') === 'true')
+                            ? { allowInsecure: true } : {}),
                         ...(p.get('ech') ? { echConfigList: p.get('ech') } : {}),
                         ...(p.get('vcn') ? { verifyPeerCertByName: p.get('vcn') } : {})
                     };
@@ -1627,7 +1630,9 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
                                 serverName: ssParams.get('sni') || "",
                                 alpn: ssParams.get('alpn') ? ssParams.get('alpn').split(',') : undefined,
                                 fingerprint: ssParams.get('fp') || undefined,
-                                // "allowInsecure" was removed by Xray-core; never emit it into config.json.
+                                ...((ssParams.get('allowInsecure') === '1' || ssParams.get('allowInsecure') === 'true' ||
+                                    ssParams.get('insecure') === '1' || ssParams.get('insecure') === 'true')
+                                    ? { allowInsecure: true } : {}),
                                 ...(ssParams.get('ech') ? { echConfigList: ssParams.get('ech') } : {}),
                                 ...(ssParams.get('vcn') ? { verifyPeerCertByName: ssParams.get('vcn') } : {})
                             };
@@ -1737,8 +1742,9 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
                             if (pOpts.tls || pluginNet === 'xhttp') {
                                 outbound.streamSettings.security = 'tls';
                                 outbound.streamSettings.tlsSettings = {
+                                    // The SIP003 plugin string carries no certificate flag, so
+                                    // there is nothing to carry over here.
                                     serverName: pOpts.host || ssHost
-                                    // "allowInsecure" was removed by Xray-core; never emit it into config.json.
                                 };
                                 if (pluginNet === 'xhttp') outbound.streamSettings.tlsSettings.alpn = ['h3'];
                             }
@@ -1821,19 +1827,15 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
                 if (udpIdleTimeout) hySettings.udpIdleTimeout = Math.min(600, Math.max(2, udpIdleTimeout));
             }
 
+            // insecure=1: a self-signed provider certificate (CN=localhost is common)
+            // is accepted by skipping verification. A pinSHA256/pcs in the link still
+            // runs its own check on top, so the pin wins where the provider supplies it.
             const insecure = p.get('insecure') === '1' || p.get('allowInsecure') === '1';
-            // Xray-core removed "allowInsecure": emitting it makes the whole config
-            // refuse to load (true) or is dead weight (false). A self-signed server is
-            // accepted through pinSHA256/pcs below, which is what the core's own
-            // migration notice asks for; with neither pin nor a CA-signed cert the
-            // connection fails at TLS instead of taking the config down with it.
             const hyTlsSettings = {
                 serverName: p.get('sni') || p.get('peer') || hyHost,
                 alpn: ['h3']
             };
-            if (insecure && !(p.get('pinSHA256') || p.get('pcs')) && !p.get('vcn')) {
-                console.warn('[hy2] insecure=1 without pinSHA256/pcs: the certificate is verified against the system roots');
-            }
+            if (insecure) hyTlsSettings.allowInsecure = true;
             if (p.get('vcn')) hyTlsSettings.verifyPeerCertByName = p.get('vcn');
             const hyAlpn = p.get('alpn');
             if (hyAlpn) hyTlsSettings.alpn = hyAlpn.split(',').map(s => s.trim()).filter(Boolean);
@@ -1903,6 +1905,42 @@ function convert_uri_to_xray_json(uri, optional_settings, is_nonroot = false) {
             }
             if (hyUdp.length) hyFm.udp = hyUdp;
             if (Object.keys(hyFm).length) outbound.streamSettings.finalmask = hyFm;
+        }
+        else if (uri.startsWith('anytls://')) {
+            // AnyTLS (sing-box / anytls-go): TLS only, the secret is the userinfo, and
+            // every TCP stream is multiplexed over one TLS connection.
+            //   anytls://<password>@host:port?security=tls&sni=&alpn=&fp=
+            //           &insecure=1&pcs=&vcn=#remark
+            const u = new URL(uri);
+            const p = new URLSearchParams(u.search);
+            const atHost = unwrapIPv6(u.hostname);
+            const atTls = {
+                serverName: p.get('sni') || p.get('peer') || atHost
+            };
+            if (p.get('alpn')) atTls.alpn = p.get('alpn').split(',').map(s => s.trim()).filter(Boolean);
+            if (p.get('fp')) atTls.fingerprint = p.get('fp');
+            if (p.get('insecure') === '1' || p.get('insecure') === 'true' ||
+                p.get('allowInsecure') === '1' || p.get('allowInsecure') === 'true') atTls.allowInsecure = true;
+            let atPin = p.get('pinSHA256') || p.get('pcs') || '';
+            if (/^([0-9a-f]{2}:)+[0-9a-f]{2}$/i.test(atPin)) atPin = atPin.replace(/:/g, '').toLowerCase();
+            if (atPin) atTls.pinnedPeerCertSha256 = atPin;
+            if (p.get('vcn')) atTls.verifyPeerCertByName = p.get('vcn');
+
+            outbound = {
+                tag: "proxy",
+                protocol: "anytls",
+                settings: {
+                    address: atHost,
+                    port: +u.port || 443,
+                    password: decodeURIComponent(u.username)
+                },
+                streamSettings: {
+                    network: "tcp",
+                    security: "tls",
+                    tlsSettings: atTls,
+                    sockopt: { mark: 255, "dialerProxy": "direct" }
+                }
+            };
         }
         else if (uri.startsWith('masque://')) {
             // MASQUE CONNECT-IP (RFC 9484): an IP tunnel over HTTP/3 (QUIC) or

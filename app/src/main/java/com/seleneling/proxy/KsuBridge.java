@@ -252,6 +252,18 @@ final class KsuBridge {
         return GeoAssets.dir(ctx);
     }
 
+    /**
+     * The helper shipped inside this APK (lib/<abi>/libxhuskydg_helper.so). It is always the
+     * build this page came from, while the module's bin/xhuskydg_helper changes only when the
+     * zip is flashed; latency probes use this one so an APK update is enough.
+     */
+    @JavascriptInterface
+    public String nativeHelper() {
+        java.io.File lib = new java.io.File(ctx.getApplicationInfo().nativeLibraryDir,
+                "libxhuskydg_helper.so");
+        return lib.canExecute() ? lib.getAbsolutePath() : "";
+    }
+
     /** Save dialog for a text file; callback(0) saved, callback(1) cancelled / failed. */
     @JavascriptInterface
     public void saveTextFile(final String name, final String text, final String callback) {

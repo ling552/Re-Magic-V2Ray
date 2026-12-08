@@ -1717,7 +1717,7 @@ function parseProxyUri(uri) {
         const protocolMatch = uri.match(/^([^:]+):\/\//);
         if (!protocolMatch) return null;
         const protocol = protocolMatch[1].toLowerCase();
-        if (!['vless', 'vmess', 'trojan', 'ss', 'shadowsocks', 'wireguard', 'wg', 'hysteria2', 'hy2', 'masque', 'socks', 'socks5', 'http'].includes(protocol)) return null;
+        if (!['vless', 'vmess', 'trojan', 'ss', 'shadowsocks', 'wireguard', 'wg', 'hysteria2', 'hy2', 'masque', 'anytls', 'socks', 'socks5', 'http'].includes(protocol)) return null;
 
         // vmess uses a base64-encoded JSON payload — parse it differently
         if (protocol === 'vmess') {
@@ -1866,6 +1866,24 @@ function parseProxyUri(uri) {
                     address: unwrapIPv6(u.hostname),
                     port: u.port || "443",
                     uuid: "",
+                    security: "tls",
+                    rawUri: uri
+                };
+            } catch(e) { return null; }
+        }
+
+        // AnyTLS: anytls://password@host:port?security=tls&sni=&insecure=1#name
+        if (protocol === 'anytls') {
+            try {
+                const u = new URL(uri.replace(/^anytls:\/\//i, 'https://'));
+                const name = u.hash ? decodeURIComponent(u.hash.substring(1)) : "AnyTLS";
+                return {
+                    id: Math.random().toString(36).substr(2, 9),
+                    name,
+                    protocol: 'anytls',
+                    address: unwrapIPv6(u.hostname),
+                    port: u.port || "443",
+                    uuid: decodeURIComponent(u.username),
                     security: "tls",
                     rawUri: uri
                 };
@@ -6848,6 +6866,19 @@ function _restorePingResult(span, category, nodeId) {
 // Obfs (salamander/gecko) wraps every packet, so those nodes - and a module whose
 // helper predates quicping - return -1 and the caller falls back to the observatory
 // probe through the tunnel.
+// The helper to probe with. The APK's own copy is always the build this page came
+// from; /data/adb/modules/.../bin/xhuskydg_helper changes only when the module zip is
+// flashed, so a new APK alone would otherwise still run the old subcommands.
+function _probeHelper() {
+    try {
+        if (typeof ksu !== 'undefined' && typeof ksu.nativeHelper === 'function') {
+            const own = String(ksu.nativeHelper() || '');
+            if (own) return own;
+        }
+    } catch (e) { /* bridge missing (desktop preview): fall through */ }
+    return MODDIR + '/bin/xhuskydg_helper';
+}
+
 async function _hy2QuicPing(cfg) {
     const outs = Array.isArray(cfg && cfg.outbounds) ? cfg.outbounds : [];
     const o = outs.find(x => x && x.tag === 'proxy') || outs[0];
@@ -6865,7 +6896,7 @@ async function _hy2QuicPing(cfg) {
     // socket into the tunnel and the server's reply would never come back. A helper
     // without the subcommand prints to stderr and exits non-zero: -1, then fallback.
     const out = await execShellAsync(
-        `timeout 14 ${shQuote(MODDIR + '/bin/xhuskydg_helper')} quicping ` +
+        `timeout 14 ${shQuote(_probeHelper())} quicping ` +
         `${shQuote(addr)} ${port} 9000 ${shQuote(sni)} 2>/dev/null`);
     const ms = parseInt(String(out || '').trim(), 10);
     return (isFinite(ms) && ms > 0 && ms < 60000) ? ms : -1;

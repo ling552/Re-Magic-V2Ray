@@ -1,0 +1,16 @@
+syntax = "proto3";
+
+package xray.proxy.anytls;
+option csharp_namespace = "Xray.Proxy.AnyTLS";
+option go_package = "github.com/xtls/xray-core/proxy/anytls";
+option java_package = "com.xray.proxy.anytls";
+option java_multiple_files = true;
+
+import "common/protocol/server_spec.proto";
+
+// AnyTLS is TLS-only: streamSettings carries the TLS block, this carries the
+// account (a single password, hashed with SHA-256 on the wire).
+message ClientConfig {
+  xray.common.protocol.ServerEndpoint server = 1;
+  string password = 2;
+}

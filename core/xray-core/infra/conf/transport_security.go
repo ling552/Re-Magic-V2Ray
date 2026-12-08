@@ -359,9 +359,10 @@ func (c *TLSConfig) Build() (proto.Message, error) {
 	config.RejectUnknownSni = c.RejectUnknownSNI
 	config.MasterKeyLog = c.MasterKeyLog
 
-	if c.AllowInsecure {
-		return nil, errors.PrintRemovedFeatureError(`"allowInsecure"`, `"pinnedPeerCertSha256"(pcs) and "verifyPeerCertByName"(vcn)`)
-	}
+	// This fork keeps the old escape hatch: a Hysteria2/AnyTLS provider with a
+	// self-signed certificate and no pin is otherwise unusable. A pin or vcn, when
+	// present, still runs its own check on top of the skipped chain verification.
+	config.AllowInsecure = c.AllowInsecure
 	if c.PinnedPeerCertSha256 != "" {
 		for v := range strings.SplitSeq(c.PinnedPeerCertSha256, ",") {
 			v = strings.TrimSpace(v)

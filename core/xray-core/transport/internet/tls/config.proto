@@ -88,4 +88,9 @@ message Config {
   repeated bytes pinned_peer_cert_sha256 = 22;
 
   bool use_system_ca = 23;
+
+  // If true, the peer certificate is not verified at all. This is the old
+  // "allowInsecure" escape hatch, kept for nodes whose server presents a
+  // self-signed certificate and offers no pin; prefer pinned_peer_cert_sha256.
+  bool allow_insecure = 24;
 }
