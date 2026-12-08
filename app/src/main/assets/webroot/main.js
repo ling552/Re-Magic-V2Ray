@@ -5631,7 +5631,9 @@ function _attachLongPressSort(el, container, item, itemSelector, opts, ms) {
     });
     el.addEventListener('pointermove', (ev) => {
         if (!timer) return;
-        if (Math.abs(ev.clientX - sx) > 12 || Math.abs(ev.clientY - sy) > 12) stop();
+        // Stay under the touch slop (8dp): past it the browser starts scrolling
+        // and a touchmove is no longer cancelable, so the hold would fire too late.
+        if (Math.abs(ev.clientX - sx) > 6 || Math.abs(ev.clientY - sy) > 6) stop();
     });
     el.addEventListener('pointerup', stop);
     el.addEventListener('pointercancel', stop);
