@@ -5586,16 +5586,22 @@ let _suppressHeaderClick = 0;
 //
 // Once the row is picked up the page must not scroll. Chromium makes a touchmove
 // listener that is added during a gesture passive, so its preventDefault is
-// ignored; the guard therefore has to exist before the finger goes down. This
-// one document-level, non-passive listener stays idle until a drag is active and
-// then cancels the move, which is the only way to win the gesture back from the
-// scroller without disabling scrolling for the whole list.
+// ignored; the guard therefore has to exist before the finger goes down, and it
+// has to sit on the list that owns the drag: a non-passive listener higher up
+// (document) would push every scroller in the app off the compositor's fast
+// path. One listener per list, idle until a drag is active.
 let _rowSortActive = 0;
-document.addEventListener('touchmove', (ev) => {
-    if (_rowSortActive && ev.cancelable) ev.preventDefault();
-}, { passive: false, capture: true });
+const _rowSortGuarded = new WeakSet();
+function _guardRowSortTouch(container) {
+    if (_rowSortGuarded.has(container)) return;
+    _rowSortGuarded.add(container);
+    container.addEventListener('touchmove', (ev) => {
+        if (_rowSortActive && ev.cancelable) ev.preventDefault();
+    }, { passive: false, capture: true });
+}
 
 function _attachLongPressSort(el, container, item, itemSelector, opts, ms) {
+    _guardRowSortTouch(container);
     let timer = 0, sx = 0, sy = 0, pid = null;
     const stop = () => { if (timer) { clearTimeout(timer); timer = 0; } };
     el.addEventListener('pointerdown', (ev) => {
