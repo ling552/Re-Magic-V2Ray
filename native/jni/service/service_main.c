@@ -201,13 +201,14 @@ void service_shutdown(void)
     bool was_enabled = u_exists(ENABLED_FLAG);       /* stop_xray() clears it; keep the user's intent */
 
     sub_update_stop();
+    webui_stop();
     iface_monitor_stop();
     latency_monitor_stop();
     apps_monitor_stop();
 
     pthread_mutex_lock(&g_lock);
     stop_xray();                                     /* kills xray, drops iptables chains, ip rules, ULA, tun */
-    remove_mark_rule();                              /* fwmark rule is kept by stop_xray; not ours any more */
+    remove_uid_rule();                               /* kept by stop_xray; not ours any more */
     release_traffic();                               /* a hard_restart gate must never outlive us */
     traffic_ctl_remove();                            /* device block / limit rules; the saved settings stay */
     traffic_remove();                                /* per-device counting rules (the on / off switch stays) */
@@ -308,7 +309,7 @@ static void run_probe(void)
     printf("xtables lock %s: %s\n", MV_XTABLES_LOCK, u_exists(MV_XTABLES_LOCK) ? "present" : "absent");
 }
 
-static void usage(const char *a0) { fprintf(stderr, "usage: xhuskydg_helper %s [-m MODDIR] [-f] [-p] [--netinfo] [--stop]\n  -m  module dir (default: parent of the dir holding this binary)\n  -f  stay in foreground\n  --stop  stop the running service (xray, monitors, routing rules, mounts)\n  -p  probe xtables access and print diagnostics, then exit\n  --netinfo  print the interface fwmark 255 routes to, with its IPv4/IPv6 addresses, then exit\n", a0); }
+static void usage(const char *a0) { fprintf(stderr, "usage: xhuskydg_helper %s [-m MODDIR] [-f] [-p] [--netinfo] [--stop]\n  -m  module dir (default: parent of the dir holding this binary)\n  -f  stay in foreground\n  --stop  stop the running service (xray, monitors, routing rules, mounts)\n  -p  probe xtables access and print diagnostics, then exit\n  --netinfo  print the interface xray's uid routes to, with its IPv4/IPv6 addresses, then exit\n", a0); }
 
 int run_service(int argc, char **argv)
 {
@@ -383,6 +384,9 @@ int run_service(int argc, char **argv)
     pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
     /* the boot thread submits into the FIFO, so create it first */
     if (control_run_prepare() != 0) return 1;
+    /* remote WebUI: independent of xray and of the boot sequence (it does not wait for rt_tables or boot_completed;
+     * a failed spawn simply backs off), and only runs while webui_remote.json switches it on */
+    webui_start();
     pthread_create(&bt, &at, boot_thread, NULL);
     return control_run() == 0 ? 0 : 1;
 }

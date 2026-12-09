@@ -64,9 +64,12 @@ static const char *LAN_V6[] = { "::1/128", "::ffff:0:0/96", "64:ff9b::/96", "100
 #define ALWAYS_V6 "::1/128"
 
 static const struct { uint32_t lo, hi; } UID_LIST[] = { { 0, 2147483647u } };
-/* never sent into the tun: 1001 (radio) and xray itself (MV_XRAY_UID; its sockets also carry FWMARK) */
-static const uint32_t UID_EXCLUDE[] = { 1001, MV_XRAY_UID };
-/* apps start at 10000 (AID_APP_START); 9999 (AID_NOBODY) is xray, it must reach its own local ports */
+/* never sent into the tun: 1001 (radio). xray itself (MV_XRAY_UID) is RETURNed at the very head of XRAY_MARK
+ * (XRAY_SELF), before the DNS capture, because it is what makes xray bypass the tun (there is no fwmark). */
+static const uint32_t UID_EXCLUDE[] = { 1001 };
+#define XRAY_SELF SPEC(.owner = true, .uid_lo = MV_XRAY_UID, .uid_hi = MV_XRAY_UID, .target = MVT_RETURN)
+/* apps start at 10000 (AID_APP_START). MV_XRAY_UID is far above that range: it is carved out of the REJECT below
+ * (xray must reach its own local ports), see hide_rules() */
 #define HIDE_UID_LO 10000u
 /* what older builds used (>= 9999): removed too, so an upgrade without reboot leaves no stale REJECT */
 #define LEGACY_HIDE_UID_LO 9999u
@@ -207,6 +210,24 @@ int configure_tun_iface(void)
     return 0;
 }
 
+/* "hide the proxy ports from ordinary apps": REJECT for uid >= HIDE_UID_LO except MV_XRAY_UID. The uid ranges of
+ * older builds ([10000, max] and [9999, max]) are deleted too, so an upgrade without reboot leaves no stale REJECT. */
+static const struct { uint32_t lo, hi; bool cur; } HIDE_RANGES[] = {
+    { HIDE_UID_LO, MV_XRAY_UID - 1, true }, { MV_XRAY_UID + 1u, 2147483647u, true },
+    { HIDE_UID_LO, 2147483647u, false }, { LEGACY_HIDE_UID_LO, 2147483647u, false } };
+static void hide_rules(ipt_tx *t, bool add)
+{
+    for (size_t i = 0; i < sizeof HIDE_RANGES / sizeof *HIDE_RANGES; i++) {
+        if (add && !HIDE_RANGES[i].cur) continue;
+        for (int k = 0; k < 2; k++) {
+            ipt_spec sp = SPEC(.proto = IPPROTO_TCP, .dport_lo = k ? PLAIN_POOL_PORT : TUN_PORT, .dst = k ? PLAIN_POOL_NET : TUN_ADDR,
+                               .owner = true, .uid_lo = HIDE_RANGES[i].lo, .uid_hi = HIDE_RANGES[i].hi,
+                               .target = MVT_REJECT, .reject_with = MVR_TCP_RESET);
+            if (add) NOP(ipt_insert(t, "OUTPUT", 1, &sp)); else NOP(ipt_delete(t, "OUTPUT", &sp));
+        }
+    }
+}
+
 static void ip_rule(int fam, uint8_t action, uint32_t pref, int table, const char *iif,
                     const char *src, const char *dst, int suppress, uint32_t gt, bool mark, uint32_t markv)
 {
@@ -244,6 +265,55 @@ static void forward_rules(ipt_tx *t, bool add)
     else { NOP(ipt_delete(t, "FORWARD", &in)); NOP(ipt_delete(t, "FORWARD", &out)); }
 }
 
+/* ------------------------------------------------- remote WebUI (webui.c) bypass
+ * The remote WebUI daemon runs as uid 0 and listens on a TCP port. Without these rules its replies are marked into
+ * the tun by XRAY_MARK (uid 0 is proxied like any app) and the requests of LAN clients are marked by
+ * HOTSPOT_PREROUTING, so the panel hangs as soon as the engine runs. Two rules per port, kept apart from the
+ * rest of the chains so a changed port can be swapped without rebuilding everything:
+ *   XRAY_MARK          tcp sport <port> RETURN        (replies leave directly)
+ *   HOTSPOT_PREROUTING tcp dport <port> RETURN        (requests are delivered locally, not routed into the tun) */
+static ipt_tx *begin(int fam, const char *table);
+static void commit(ipt_tx *t, const char *what);
+static int g_web_port;                       /* port the IPv4 rules in the chains are for, 0 = none */
+static int g_web_port6;                      /* same for the IPv6 chains (only built when IPv6 is enabled) */
+static bool g_v6_rules;                      /* the IPv6 mangle chains exist */
+
+static void web_rules(ipt_tx *t, int port, bool add)
+{
+    ipt_spec rep = SPEC(.proto = IPPROTO_TCP, .sport_lo = port, .target = MVT_RETURN);
+    ipt_spec req = SPEC(.proto = IPPROTO_TCP, .dport_lo = port, .target = MVT_RETURN);
+    if (add) {
+        if (ipt_check(t, "XRAY_MARK", &rep) != 0) NOP(ipt_insert(t, "XRAY_MARK", 1, &rep));
+        if (ipt_check(t, "HOTSPOT_PREROUTING", &req) != 0) NOP(ipt_insert(t, "HOTSPOT_PREROUTING", 1, &req));
+    } else {
+        while (ipt_delete(t, "XRAY_MARK", &rep) == 0) {}
+        while (ipt_delete(t, "HOTSPOT_PREROUTING", &req) == 0) {}
+    }
+}
+
+/* Called under g_lock while the rules exist: moves the bypass to the port the WebUI listens on now. */
+void webui_rules_sync(void)
+{
+    int port = webui_port();
+    ipt_tx *t;
+    if (port != g_web_port) {
+        t = begin(AF_INET, "mangle");
+        if (!t) return;
+        if (g_web_port) web_rules(t, g_web_port, false);
+        if (port) web_rules(t, port, true);
+        commit(t, "webui bypass");
+        g_web_port = port;
+    }
+    if (g_v6_rules && port != g_web_port6) {          /* the WebUI listens on :: too: same two rules in ip6tables */
+        if ((t = begin(AF_INET6, "mangle"))) {
+            if (g_web_port6) web_rules(t, g_web_port6, false);
+            if (port) web_rules(t, port, true);
+            commit(t, "webui bypass v6");
+            g_web_port6 = port;
+        }
+    }
+}
+
 /* ---------------------------------------------------------- XRAY_MARK build */
 
 static void mark_uid(ipt_tx *t, const char *oif)
@@ -261,7 +331,7 @@ static void build_xray_mark(ipt_tx *t, bool v6, const cfg_t *c)
     NOP(ipt_new_chain(t, "XRAY_EXCLUDE_APP"));              /* make sure the jump target exists */
     NOP(ipt_new_chain(t, "XRAY_MARK"));
     NOP(ipt_append(t, "XRAY_MARK", &SPEC(.target = MVT_JUMP, .jump_chain = "XRAY_EXCLUDE_APP")));
-    NOP(ipt_append(t, "XRAY_MARK", &SPEC(.mark_match = true, .mark_val = FWMARK, .target = MVT_RETURN)));
+    NOP(ipt_append(t, "XRAY_MARK", &XRAY_SELF));      /* xray bypasses the tun by its uid: before the DNS capture */
     for (int i = 0; i < c->nb; i++) NOP(ipt_append(t, "XRAY_MARK", &SPEC(.out_if = c->bypass[i], .target = MVT_RETURN)));
     /* DNS capture: every local UDP/TCP 53 packet goes into the tun, except to loopback resolvers */
     static const int protos[2] = { IPPROTO_UDP, IPPROTO_TCP };
@@ -288,7 +358,7 @@ static void build_v6_block(ipt_tx *t, const cfg_t *c)
     NOP(ipt_new_chain(t, "XRAY_EXCLUDE_APP"));
     NOP(ipt_new_chain(t, "XRAY_MARK"));
     NOP(ipt_append(t, "XRAY_MARK", &SPEC(.target = MVT_JUMP, .jump_chain = "XRAY_EXCLUDE_APP")));
-    NOP(ipt_append(t, "XRAY_MARK", &SPEC(.mark_match = true, .mark_val = FWMARK, .target = MVT_RETURN)));
+    NOP(ipt_append(t, "XRAY_MARK", &XRAY_SELF));      /* xray bypasses the tun by its uid: before the DNS capture */
     if (c->mode == 1) {
         for (int i = 0; i < 4; i++) NOP(ipt_append(t, "XRAY_MARK", &SPEC(.out_if = MOBILE_IF[i], .target = MVT_RETURN)));
         NOP(ipt_append(t, "XRAY_MARK", &SPEC(.target = MVT_DROP)));
@@ -354,6 +424,8 @@ int apply_routing_rules(void)
                 NOP(ipt_append(t, "HOTSPOT_PREROUTING", &SPEC(.in_if = TUN_NAME, .in_inv = true, .proto = hp[i], .target = MVT_MARK, .set_mark = PROXY_MARK, .set_mask = PROXY_MARK)));
         }
         NOP(ipt_insert(t, "PREROUTING", 1, &SPEC(.target = MVT_JUMP, .jump_chain = "HOTSPOT_PREROUTING")));
+        g_web_port = webui_port();
+        if (g_web_port) web_rules(t, g_web_port, true);        /* remote WebUI stays reachable while the engine runs */
         /* clamp TCP MSS to avoid fragmentation over the tun */
         NOP(ipt_insert(t, "FORWARD", 1, &SPEC(.out_if = TUN_NAME, .proto = IPPROTO_TCP, .tcp_flags_mask = 6, .tcp_flags_cmp = 2, .target = MVT_TCPMSS, .mss = 1350)));
         commit(t, "v4 mangle");
@@ -361,8 +433,7 @@ int apply_routing_rules(void)
     if ((t = begin(AF_INET, "filter"))) {
         forward_rules(t, true);
         /* hide the proxy ports from ordinary apps (uid >= HIDE_UID_LO) */
-        NOP(ipt_insert(t, "OUTPUT", 1, &SPEC(.proto = IPPROTO_TCP, .dport_lo = TUN_PORT, .dst = TUN_ADDR, .owner = true, .uid_lo = HIDE_UID_LO, .uid_hi = 2147483647u, .target = MVT_REJECT, .reject_with = MVR_TCP_RESET)));
-        NOP(ipt_insert(t, "OUTPUT", 1, &SPEC(.proto = IPPROTO_TCP, .dport_lo = PLAIN_POOL_PORT, .dst = PLAIN_POOL_NET, .owner = true, .uid_lo = HIDE_UID_LO, .uid_hi = 2147483647u, .target = MVT_REJECT, .reject_with = MVR_TCP_RESET)));
+        hide_rules(t, true);
         /* the app's own uid is let through to the proxy: must sit above the REJECT */
         pthread_mutex_lock(&g_allow_mu);
         g_allowed_uid = -1;                    /* the clear below / a fresh chain dropped any old rule */
@@ -397,6 +468,9 @@ int apply_routing_rules(void)
             for (int i = 0; i < c.n6; i++) NOP(ipt_append(t, "HOTSPOT_PREROUTING", &SPEC(.in_if = TUN_NAME, .in_inv = true, .dst = c.skip6[i], .target = MVT_RETURN)));
             if (c.tether) NOP(ipt_append(t, "HOTSPOT_PREROUTING", &SPEC(.in_if = TUN_NAME, .in_inv = true, .target = MVT_MARK, .set_mark = PROXY_MARK, .set_mask = PROXY_MARK)));
             NOP(ipt_insert(t, "PREROUTING", 1, &SPEC(.target = MVT_JUMP, .jump_chain = "HOTSPOT_PREROUTING")));
+            g_v6_rules = true;
+            g_web_port6 = webui_port();
+            if (g_web_port6) web_rules(t, g_web_port6, true);   /* the WebUI also listens on :: */
             NOP(ipt_new_chain(t, "HOTSPOT_FORWARD"));
             NOP(ipt_append(t, "HOTSPOT_FORWARD", &SPEC(.out_if = TUN_NAME, .proto = IPPROTO_TCP, .tcp_flags_mask = 6, .tcp_flags_cmp = 2, .target = MVT_TCPMSS, .mss = 1330)));
             NOP(ipt_insert(t, "FORWARD", 1, &SPEC(.target = MVT_JUMP, .jump_chain = "HOTSPOT_FORWARD")));
@@ -435,27 +509,31 @@ int apply_routing_rules(void)
 /* ===================================================== root direct window === */
 
 /* Soft restart (restart_xray) keeps the firewall but drops the tun, so every
- * packet marked 1 falls into the table-100 blackhole. uid 0 must not be caught
+ * packet marked PROXY_MARK falls into the table-100 blackhole. uid 0 must not be caught
  * by that: `xhuskydg_helper dnsjson` (system-DNS resolve of the outbound domain,
  * run by the UI as root) needs the real network right then. While the window is
- * open, uid 0 gets the same fwmark FWMARK as xray's own sockets, so it follows
- * the upstream-interface rule instead of being captured, and RETURNs from
- * XRAY_MARK before the DNS capture / uid marking below. Inserted at the head of
+ * open, uid 0 RETURNs from XRAY_MARK before the DNS capture / uid marking, so it stays
+ * unmarked and follows normal routing (the default network). Inserted at the head of
  * XRAY_MARK, idempotent, and cleared by clear_routing_rules() with the chain. */
 static void root_direct_rules(int fam, bool on)
 {
     ipt_tx *t = ipt_tx_begin(fam, "mangle");
     if (!t) return;
-    ipt_spec mk = SPEC(.owner = true, .uid_lo = 0, .uid_hi = 0, .target = MVT_MARK, .set_mark = FWMARK);
     ipt_spec rt = SPEC(.owner = true, .uid_lo = 0, .uid_hi = 0, .target = MVT_RETURN);
+    /* The remote WebUI daemon is uid 0 too. The window below RETURNs EVERY uid 0 packet unmarked, so its replies to hotspot clients
+     * would follow the default route (mobile data / Wi-Fi) instead of the hotspot and the panel hangs. So the WebUI
+     * reply bypass (sport <port> RETURN) must stay in front of the window rule, and is re-asserted when the window closes (idempotent: web_rules() only inserts what is missing). */
+    int wport = (fam == AF_INET) ? g_web_port : g_web_port6;
     if (on) {
-        if (ipt_check(t, "XRAY_MARK", &mk) != 0) {
-            NOP(ipt_insert(t, "XRAY_MARK", 1, &rt));
-            NOP(ipt_insert(t, "XRAY_MARK", 1, &mk));
+        if (ipt_check(t, "XRAY_MARK", &rt) != 0) NOP(ipt_insert(t, "XRAY_MARK", 1, &rt));
+        if (wport) {
+            ipt_spec rep = SPEC(.proto = IPPROTO_TCP, .sport_lo = wport, .target = MVT_RETURN);
+            while (ipt_delete(t, "XRAY_MARK", &rep) == 0) {}
+            NOP(ipt_insert(t, "XRAY_MARK", 1, &rep));          /* ahead of the uid 0 RETURN */
         }
     } else {
-        while (ipt_delete(t, "XRAY_MARK", &mk) == 0) {}
         while (ipt_delete(t, "XRAY_MARK", &rt) == 0) {}
+        if (wport) web_rules(t, wport, true);                  /* soft restart finished: make sure the bypass is there */
     }
     commit(t, on ? "root direct on" : "root direct off");
 }
@@ -476,10 +554,17 @@ void hold_traffic(void)
         if (!t) continue;
         NOP(ipt_new_chain(t, "XRAY_HOLD")); NOP(ipt_flush_chain(t, "XRAY_HOLD"));
         NOP(ipt_append(t, "XRAY_HOLD", &SPEC(.out_if = "lo", .target = MVT_RETURN)));
-        NOP(ipt_append(t, "XRAY_HOLD", &SPEC(.mark_match = true, .mark_val = FWMARK, .target = MVT_RETURN)));
+        /* the remote WebUI answers the very request that triggered this restart: let its replies out */
+        if (webui_port()) NOP(ipt_append(t, "XRAY_HOLD", &SPEC(.proto = IPPROTO_TCP, .sport_lo = webui_port(), .target = MVT_RETURN)));
         NOP(ipt_append(t, "XRAY_HOLD", &SPEC(.target = MVT_REJECT)));
+        /* xray itself is let out in a chain of its own: the owner match is only valid from OUTPUT, and XRAY_HOLD is
+         * also jumped to from FORWARD (the kernel refuses a chain that reaches `-m owner` from FORWARD) */
+        NOP(ipt_new_chain(t, "XRAY_HOLD_OUT")); NOP(ipt_flush_chain(t, "XRAY_HOLD_OUT"));
+        NOP(ipt_append(t, "XRAY_HOLD_OUT", &XRAY_SELF));
+        NOP(ipt_append(t, "XRAY_HOLD_OUT", &SPEC(.target = MVT_JUMP, .jump_chain = "XRAY_HOLD")));
+        ipt_spec jo = SPEC(.target = MVT_JUMP, .jump_chain = "XRAY_HOLD_OUT");
         ipt_spec j = SPEC(.target = MVT_JUMP, .jump_chain = "XRAY_HOLD");
-        if (ipt_check(t, "OUTPUT", &j) != 0) NOP(ipt_insert(t, "OUTPUT", 1, &j));
+        if (ipt_check(t, "OUTPUT", &jo) != 0) NOP(ipt_insert(t, "OUTPUT", 1, &jo));
         if (ipt_check(t, "FORWARD", &j) != 0) NOP(ipt_insert(t, "FORWARD", 1, &j));
         commit(t, "hold");
     }
@@ -491,8 +576,11 @@ void release_traffic(void)
         ipt_tx *t = ipt_tx_begin(i ? AF_INET6 : AF_INET, "filter");
         if (!t) continue;
         ipt_spec j = SPEC(.target = MVT_JUMP, .jump_chain = "XRAY_HOLD");
-        while (ipt_delete(t, "OUTPUT", &j) == 0) {}
+        ipt_spec jo = SPEC(.target = MVT_JUMP, .jump_chain = "XRAY_HOLD_OUT");
+        while (ipt_delete(t, "OUTPUT", &jo) == 0) {}
+        while (ipt_delete(t, "OUTPUT", &j) == 0) {}      /* a hold left by an older build */
         while (ipt_delete(t, "FORWARD", &j) == 0) {}
+        NOP(ipt_flush_chain(t, "XRAY_HOLD_OUT")); NOP(ipt_delete_chain(t, "XRAY_HOLD_OUT"));
         NOP(ipt_flush_chain(t, "XRAY_HOLD")); NOP(ipt_delete_chain(t, "XRAY_HOLD"));
         commit(t, "release");
     }
@@ -519,6 +607,7 @@ void clear_routing_rules(void)
     if ((t = ipt_tx_begin(AF_INET, "mangle"))) {
         drop_chain(t, "OUTPUT", "XRAY_MARK");
         drop_chain(t, "PREROUTING", "HOTSPOT_PREROUTING");
+        g_web_port = 0;
         NOP(ipt_delete(t, "FORWARD", &SPEC(.out_if = TUN_NAME, .proto = IPPROTO_TCP, .tcp_flags_mask = 6, .tcp_flags_cmp = 2, .target = MVT_TCPMSS, .mss = 1350)));
         commit(t, "v4 mangle clear");
     }
@@ -527,10 +616,7 @@ void clear_routing_rules(void)
         pthread_mutex_lock(&g_allow_mu);
         proxy_allow_locked(t, -1);             /* the app's ACCEPT, with the uid it was installed for */
         pthread_mutex_unlock(&g_allow_mu);
-        NOP(ipt_delete(t, "OUTPUT", &SPEC(.proto = IPPROTO_TCP, .dport_lo = TUN_PORT, .dst = TUN_ADDR, .owner = true, .uid_lo = HIDE_UID_LO, .uid_hi = 2147483647u, .target = MVT_REJECT, .reject_with = MVR_TCP_RESET)));
-        NOP(ipt_delete(t, "OUTPUT", &SPEC(.proto = IPPROTO_TCP, .dport_lo = PLAIN_POOL_PORT, .dst = PLAIN_POOL_NET, .owner = true, .uid_lo = HIDE_UID_LO, .uid_hi = 2147483647u, .target = MVT_REJECT, .reject_with = MVR_TCP_RESET)));
-        NOP(ipt_delete(t, "OUTPUT", &SPEC(.proto = IPPROTO_TCP, .dport_lo = TUN_PORT, .dst = TUN_ADDR, .owner = true, .uid_lo = LEGACY_HIDE_UID_LO, .uid_hi = 2147483647u, .target = MVT_REJECT, .reject_with = MVR_TCP_RESET)));
-        NOP(ipt_delete(t, "OUTPUT", &SPEC(.proto = IPPROTO_TCP, .dport_lo = PLAIN_POOL_PORT, .dst = PLAIN_POOL_NET, .owner = true, .uid_lo = LEGACY_HIDE_UID_LO, .uid_hi = 2147483647u, .target = MVT_REJECT, .reject_with = MVR_TCP_RESET)));
+        hide_rules(t, false);
         forward_rules(t, false);
         drop_tun_block(t);
         commit(t, "v4 filter clear");
@@ -549,6 +635,8 @@ void clear_routing_rules(void)
         drop_chain(t, "OUTPUT", "XRAY_MARK");
         drop_chain(t, "PREROUTING", "HOTSPOT_PREROUTING");
         drop_chain(t, "FORWARD", "HOTSPOT_FORWARD");
+        g_web_port6 = 0;
+        g_v6_rules = false;
         commit(t, "v6 mangle clear");
     }
     rule_del(AF_INET6, 1010, true); rule_del(AF_INET6, 5025, true); rule_del(AF_INET6, 5030, true);

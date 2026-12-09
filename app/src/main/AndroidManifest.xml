@@ -8,6 +8,8 @@
          still blocks every http(s) request (see MainActivity), only the engine uses the network. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Android 17: LAN access of the non-root engine and the remote WebUI (runtime permission). -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -137,6 +139,16 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="external_api_background" />
+        </service>
+
+        <!-- Non-root mode: serves the remote WebUI (App settings -> Expose WebUI) on the configured port. -->
+        <service
+            android:name=".RemoteWebService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="remote_webui" />
         </service>
 
         <!-- Daily background update check (App settings -> Auto update check). -->

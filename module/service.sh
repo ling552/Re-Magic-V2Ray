@@ -35,7 +35,7 @@ log "module dir ready after ${i}s"
 # An external-app session (magicv2ray://connect) ends at reboot: its proxy is gone,
 # so restore the previously selected node's config instead of booting into a dead one.
 if [ -f "$DATADIR/config.base.json" ]; then
-    cp -f "$DATADIR/config.base.json" "$DATADIR/config.v2.json" 2>/dev/null && chmod 600 "$DATADIR/config.v2.json"
+    cp -f "$DATADIR/config.base.json" "$DATADIR/config.v3.json" 2>/dev/null && chmod 600 "$DATADIR/config.v3.json"
     rm -f "$DATADIR/config.base.json" "$DATADIR/excludelist.session.txt"
 fi
 

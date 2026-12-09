@@ -11,6 +11,7 @@ typedef struct {
     uint32_t pref;              /* 0 = unspecified */
     int table;                  /* -1 = none */
     bool has_mark; uint32_t mark;
+    bool has_uid; uint32_t uid_lo, uid_hi;   /* FRA_UID_RANGE */
     uint32_t mask;              /* 0 = exact match (kernel default 0xffffffff), else FRA_FWMASK */
     const char *iif;
     const void *src, *dst; uint8_t src_len, dst_len;
@@ -24,6 +25,10 @@ int  nl_rule_del(const nl_rule *r);        /* removes ONE matching rule */
 int  nl_rule_del_all(const nl_rule *r);    /* removes all, returns how many */
 /* true when the kernel really holds a rule with this pref (+ fwmark and/or table when given) */
 bool nl_rule_exists(int family, uint32_t pref, bool has_mark, uint32_t mark, int table);
+/* same, for a rule that matches the uid range [uid, uid] */
+bool nl_uid_rule_exists(int family, uint32_t pref, uint32_t uid, int table);
+/* table of the uid rule with this pref, or -1 when no such rule */
+int  nl_uid_rule_table(int family, uint32_t pref, uint32_t uid);
 /* table of the rule with this pref (+fwmark), or -1 when no such rule */
 int  nl_rule_table(int family, uint32_t pref, bool has_mark, uint32_t mark);
 /* Appends the non-link-local IPv6 addresses of `dev` to out, space separated; returns how many. */
@@ -49,6 +54,8 @@ bool nl_addr_has(int family, const char *dev, const void *addr, int plen);
 bool nl_addr_first_v4(const char *dev, char *out, size_t cap);
 /* Text laid out like `ip addr show <dev>`; malloc'd, NULL on failure. */
 char *nl_addr_show(const char *dev);
+/* Like nl_addr_show() but without time-varying fields (lease/lifetime timers); use it to fingerprint a network. */
+char *nl_addr_show_stable(const char *dev);
 
 /* Default-network lookup (replaces `ip rule show | grep | sed`). Returns the
  * table id of netd's "fwmark 0x0/0xffff iif lo lookup <tbl>" rule, or -1. */

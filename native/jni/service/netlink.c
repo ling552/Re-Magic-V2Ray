@@ -129,6 +129,7 @@ static int rule_msg(int cmd, const nl_rule *r)
     }
     if (r->pref) addattr32(&q.n, m, FRA_PRIORITY, r->pref);
     if (r->has_mark) { addattr32(&q.n, m, FRA_FWMARK, r->mark); if (r->mask) addattr32(&q.n, m, FRA_FWMASK, r->mask); }
+    if (r->has_uid) { struct fib_rule_uid_range ur = { r->uid_lo, r->uid_hi }; addattr(&q.n, m, FRA_UID_RANGE, &ur, sizeof ur); }
     if (r->iif) addattr_str(&q.n, m, FRA_IIFNAME, r->iif);
     int al = r->family == AF_INET ? 4 : 16;
     if (r->src) { q.f.src_len = r->src_len; addattr(&q.n, m, FRA_SRC, r->src, al); }
@@ -446,7 +447,7 @@ static void sb_printf(struct sbuf *s, const char *fmt, ...)
     va_end(ap);
 }
 
-struct show_ctx { unsigned idx; struct sbuf *s; int have_link; };
+struct show_ctx { unsigned idx; struct sbuf *s; int have_link; bool stable; };
 
 static void mac_str(char *o, size_t n, const uint8_t *m, int len)
 {
@@ -517,9 +518,12 @@ static int show_addr_cb(struct nlmsghdr *h, void *arg)
         if (fl & 0x200) sb_printf(s, " noprefixroute");
         if (fl & 0x01) sb_printf(s, " temporary");
         if (fl & 0x08) sb_printf(s, " tentative");
-        if (fl & 0x20) sb_printf(s, " deprecated");
+        if ((fl & 0x20) && !C->stable) sb_printf(s, " deprecated");
     }
     sb_printf(s, " \n");
+    /* valid_lft / preferred_lft are live countdown timers (DHCP lease, SLAAC lifetime): they change every second on
+     * Wi-Fi, so they must stay out of a change-detection fingerprint (stable mode). */
+    if (C->stable) return 0;
     struct ifa_cacheinfo *ci = tb[IFA_CACHEINFO] ? RTA_DATA(tb[IFA_CACHEINFO]) : NULL;
     char vl[32] = "forever", pl[32] = "forever";
     if (ci && ci->ifa_valid != 0xFFFFFFFFu) snprintf(vl, sizeof vl, "%usec", ci->ifa_valid);
@@ -528,14 +532,14 @@ static int show_addr_cb(struct nlmsghdr *h, void *arg)
     return 0;
 }
 
-char *nl_addr_show(const char *dev)
+static char *addr_show(const char *dev, bool stable)
 {
     unsigned idx = dev ? if_nametoindex(dev) : 0;
     if (!idx) return NULL;
     struct sbuf s = { malloc(1024), 0, 1024 };
     if (!s.p) return NULL;
     s.p[0] = 0;
-    struct show_ctx C = { idx, &s, 0 };
+    struct show_ctx C = { idx, &s, 0, stable };
     struct { struct nlmsghdr n; struct ifinfomsg i; } lq;
     memset(&lq, 0, sizeof lq);
     lq.n.nlmsg_len = NLMSG_LENGTH(sizeof lq.i); lq.n.nlmsg_type = RTM_GETLINK;
@@ -548,7 +552,12 @@ char *nl_addr_show(const char *dev)
     return s.p;
 }
 
-struct ex_q { uint32_t pref, mark; bool has_mark, found; int table, found_table; };
+char *nl_addr_show(const char *dev) { return addr_show(dev, false); }
+
+/* Same layout minus time-varying fields (valid_lft/preferred_lft, "deprecated"): safe to hash for change detection. */
+char *nl_addr_show_stable(const char *dev) { return addr_show(dev, true); }
+
+struct ex_q { uint32_t pref, mark, uid; bool has_mark, has_uid, found; int table, found_table; };
 
 static int ex_cb(struct nlmsghdr *h, void *arg)
 {
@@ -560,6 +569,11 @@ static int ex_cb(struct nlmsghdr *h, void *arg)
     uint32_t pref = tb[FRA_PRIORITY] ? *(uint32_t *)RTA_DATA(tb[FRA_PRIORITY]) : 0;
     if (pref != Q->pref) return 0;
     if (Q->has_mark && (!tb[FRA_FWMARK] || *(uint32_t *)RTA_DATA(tb[FRA_FWMARK]) != Q->mark)) return 0;
+    if (Q->has_uid) {
+        if (!tb[FRA_UID_RANGE]) return 0;
+        struct fib_rule_uid_range *u = RTA_DATA(tb[FRA_UID_RANGE]);
+        if (u->start != Q->uid || u->end != Q->uid) return 0;
+    }
     if (Q->table >= 0) {
         int t = tb[FRA_TABLE] ? (int)*(uint32_t *)RTA_DATA(tb[FRA_TABLE]) : f->table;
         if (t != Q->table) return 0;
@@ -583,6 +597,26 @@ bool nl_rule_exists(int family, uint32_t pref, bool has_mark, uint32_t mark, int
 {
     struct { struct nlmsghdr n; struct fib_rule_hdr f; } q;
     struct ex_q Q = { .pref = pref, .mark = mark, .has_mark = has_mark, .table = table };
+    memset(&q, 0, sizeof q);
+    q.n.nlmsg_len = NLMSG_LENGTH(sizeof q.f); q.n.nlmsg_type = RTM_GETRULE; q.f.family = family;
+    nl_dump(&q.n, ex_cb, &Q);
+    return Q.found;
+}
+
+int nl_uid_rule_table(int family, uint32_t pref, uint32_t uid)
+{
+    struct { struct nlmsghdr n; struct fib_rule_hdr f; } q;
+    struct ex_q Q = { .pref = pref, .uid = uid, .has_uid = true, .table = -1, .found_table = -1 };
+    memset(&q, 0, sizeof q);
+    q.n.nlmsg_len = NLMSG_LENGTH(sizeof q.f); q.n.nlmsg_type = RTM_GETRULE; q.f.family = family;
+    nl_dump(&q.n, ex_cb, &Q);
+    return Q.found ? Q.found_table : -1;
+}
+
+bool nl_uid_rule_exists(int family, uint32_t pref, uint32_t uid, int table)
+{
+    struct { struct nlmsghdr n; struct fib_rule_hdr f; } q;
+    struct ex_q Q = { .pref = pref, .uid = uid, .has_uid = true, .table = table };
     memset(&q, 0, sizeof q);
     q.n.nlmsg_len = NLMSG_LENGTH(sizeof q.f); q.n.nlmsg_type = RTM_GETRULE; q.f.family = family;
     nl_dump(&q.n, ex_cb, &Q);

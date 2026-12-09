@@ -133,6 +133,11 @@ for pref in 1000 1010 5000 5010 5020 5025 5026 5027 5030 5040 5050 5060 6000; do
 done
 while $ip rule del fwmark "$FWMARK" 2>/dev/null; do :; done
 while $ip -6 rule del fwmark "$FWMARK" 2>/dev/null; do :; done
+# v3: xray bypasses the tun by its own uid, and a pinned upstream interface adds
+# `ip rule uidrange <uid> lookup <table>`. The service removes both on --stop; this
+# covers a daemon that was already dead.
+while $ip rule del uidrange 999909999 2>/dev/null; do :; done
+while $ip -6 rule del uidrange 999909999 2>/dev/null; do :; done
 
 $ip    route flush table 100 2>/dev/null
 $ip -6 route flush table 100 2>/dev/null

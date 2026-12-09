@@ -5,40 +5,27 @@
 // certificate. CURLINFO_APPCONNECT_TIME_T is the point where curl's ngtcp2 backend
 // finished the handshake - one round trip, which is what a latency test wants.
 //
-// Every socket is opened here with SO_MARK = 255: in root mode mangle marks every
-// uid, and an unmarked root socket would be routed into the tunnel, where this
-// handshake could never reach the server's reply. Setting the mark is best effort
-// (EPERM in non-root mode, where the app is already outside its own VPN).
+// The name is resolved first, as the caller: root mode's tun rules capture every
+// packet of every uid except xray's own dedicated uid (MV_XRAY_UID, see
+// service/paths.h), so after resolving we switch to that uid and the handshake
+// leaves through the real interface instead of being looped into the tunnel.
+// Non-root has nothing to switch: the app is already outside its own VPN.
 
 #include <arpa/inet.h>
 #include <curl/curl.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <unistd.h>
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 
+#include "service/paths.h"
+
 namespace {
-
-constexpr int kMark = 255;
-
-void mark_socket(curl_socket_t fd) {
-    int mark = kMark;
-    (void)setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, sizeof mark);
-}
-
-curl_socket_t open_cb(void*, curlsocktype, struct curl_sockaddr* a) {
-    curl_socket_t fd = socket(a->family, a->socktype, a->protocol);
-    if (fd != CURL_SOCKET_BAD) mark_socket(fd);
-    return fd;
-}
-
-int sockopt_cb(void*, curl_socket_t fd, curlsocktype) {
-    mark_socket(fd);
-    return CURL_SOCKOPT_OK;
-}
 
 bool is_ip(const char* h) {
     in_addr v4;
@@ -49,6 +36,31 @@ bool is_ip(const char* h) {
 bool is_ip6(const char* h) {
     in6_addr v6;
     return inet_pton(AF_INET6, h, &v6) == 1;
+}
+
+// First address of <host>, IPv4 preferred (the tun carries both). Returns false when
+// it does not resolve; the caller then reports a failure instead of dialling DNS.
+bool resolve_first(const char* host, std::string& out) {
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo* res = nullptr;
+    if (getaddrinfo(host, nullptr, &hints, &res) != 0 || !res) return false;
+    const struct addrinfo* best = nullptr;
+    for (const struct addrinfo* ai = res; ai; ai = ai->ai_next) {
+        if (ai->ai_family == AF_INET) { best = ai; break; }
+        if (!best && ai->ai_family == AF_INET6) best = ai;
+    }
+    bool ok = false;
+    if (best) {
+        char buf[INET6_ADDRSTRLEN] = {0};
+        if (getnameinfo(best->ai_addr, best->ai_addrlen, buf, sizeof buf, nullptr, 0, NI_NUMERICHOST) == 0) {
+            out = buf; ok = true;
+        }
+    }
+    freeaddrinfo(res);
+    return ok;
 }
 
 }  // namespace
@@ -64,17 +76,22 @@ int run_quicping(int argc, char* argv[]) {
     const char* sni = (argc > 4 && argv[4][0]) ? argv[4] : host;
     if (!host[0] || port <= 0 || port > 65535 || timeout_ms < 1000) return 2;
 
+    // SNI / Host header keeps the name the node expects; the socket dials a numeric
+    // address, resolved above while still root.
+    std::string addr;
+    if (is_ip(host)) addr = host;
+    else if (!resolve_first(host, addr)) {
+        fprintf(stderr, "quicping: cannot resolve %s\n", host);
+        return 1;
+    }
+
     std::string url_host = is_ip6(sni) ? std::string("[") + sni + "]" : std::string(sni);
     std::string url = "https://" + url_host + ":" + std::to_string(port) + "/";
 
-    // --resolve equivalent: dial the numeric address under the domain name, so the
-    // SNI and Host header stay what the node expects.
     struct curl_slist* resolve = nullptr;
-    if (is_ip(host) && strcmp(host, sni) != 0) {
-        std::string addr = is_ip6(host) ? std::string("[") + host + "]" : std::string(host);
-        std::string entry = std::string(sni) + ":" + std::to_string(port) + ":" + addr;
-        resolve = curl_slist_append(nullptr, entry.c_str());
-    }
+    std::string entry = std::string(sni) + ":" + std::to_string(port) + ":" +
+                        (is_ip6(addr.c_str()) ? std::string("[") + addr + "]" : addr);
+    resolve = curl_slist_append(nullptr, entry.c_str());
 
     curl_global_init(CURL_GLOBAL_DEFAULT);
     CURL* h = curl_easy_init();
@@ -93,9 +110,11 @@ int run_quicping(int argc, char* argv[]) {
     curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT_MS, (long)timeout_ms);
     curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(h, CURLOPT_PROXY, "");       // ignore http_proxy / ALL_PROXY from the shell
-    curl_easy_setopt(h, CURLOPT_OPENSOCKETFUNCTION, open_cb);
-    curl_easy_setopt(h, CURLOPT_SOCKOPTFUNCTION, sockopt_cb);
     if (resolve) curl_easy_setopt(h, CURLOPT_RESOLVE, resolve);
+
+    // Everything this process still needs is in memory and the address is resolved:
+    // leave the tun's reach the same way xray does.
+    if (geteuid() == 0) (void)!setresuid(MV_XRAY_UID, MV_XRAY_UID, MV_XRAY_UID);
 
     CURLcode rc = curl_easy_perform(h);
     curl_off_t usec = 0;

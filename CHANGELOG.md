@@ -1,3 +1,50 @@
+# Re Magic V2Ray v6.2.9 Release Notes
+
+Upstream shipped v7.0 while this fork was at 6.2.8. Everything below was ported onto the fork's own
+tree (package `com.seleneling.proxy`, this fork's UI, its release pipeline); nothing was merged blindly.
+
+## Remote WebUI (upstream)
+
+- **The control board can be served over the network.** Root mode runs the page from the native daemon
+  (`native/jni/service/webui.c`); non-root runs it from a foreground service (`RemoteWebService`). Both
+  serve the same assets, behind a login (user name + password), a per-session CSRF token and a lock-out
+  after repeated wrong passwords. Listen address and port are set in App settings -> Expose WebUI; the
+  panel's own settings page drives the same knobs through `KsuBridge`.
+- **The panel can test and diagnose.** `/api/tcping`, `/api/http` and `/api/ip` run from the engine that
+  owns the device: root mode starts a throw-away xray (or the helper) as xray's uid, non-root runs it as
+  the app, they are killed after 40 s at the latest. Geo files can be downloaded/installed from the same
+  page, and the remote session can read the log tail and the last latency sample.
+
+## Routing: a dedicated uid instead of fwmark 255 (upstream)
+
+- **xray now bypasses the tun by its uid `999909999`, not by `sockopt.mark`.** That uid is RETURNed at the
+  head of `XRAY_MARK` (before the DNS capture) and, when an upstream interface is pinned, an
+  `ip rule uidrange 999909999 lookup <table>` sends it out of that interface. `sockopt.mark = 255` is gone
+  everywhere: a leftover 255 would point the socket at netId 255, which does not exist.
+- **`config.v3.json` replaces `config.v2.json`.** The engine reads/writes v3; an existing v2 is carried
+  over once, with its marks stripped. `service.sh` restores `config.base.json` into v3 at boot, and
+  `uninstall.sh` also removes the uid rule.
+- **The Hysteria2 QUIC probe follows the same rule.** `xhuskydg_helper quicping` resolves the name as root,
+  switches to that uid, then does one QUIC handshake - the SO_MARK it used before no longer exists.
+
+## Terms (upstream)
+
+- **The app asks for acceptance before anything runs** (root check, module install, engine). The text is
+  `TERM.md`; "Read full terms" opens this fork's copy. `Terms.VERSION` is bumped when the text changes.
+
+## Not taken
+
+- Upstream's targetSdk 36/37 and its Gradle 9.4.1 / AGP 9.2.1 jump: this fork stays on compileSdk 35 /
+  targetSdk 34, Gradle 8.9 and AGP 8.5.2, which is what its release workflow builds and signs.
+- Upstream's busybox-from-source change: this fork keeps fetching the static osm0sis busybox and verifying
+  what it stages.
+
+## Kept from this fork
+
+- The AnyTLS outbound (v6.2.7), the `insecure=1` / `allowInsecure` pipeline with the post-load capability
+  gate (v6.2.8), the traffic page with the "never entered the tunnel" share, the Re Magic V2Ray UI, icon
+  set and version scheme (pre-release bumps only the third number).
+
 # Re Magic V2Ray v6.2.0 Release Notes
 
 ## Look
