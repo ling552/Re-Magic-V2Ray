@@ -8,6 +8,36 @@ DATADIR="/data/adb/magic_v2ray"
 ui_print "- Detected Architecture: $ARCH"
 
 # ---------------------------------------------------------------------------
+# 0. Stop an engine that is still running with the PREVIOUS build. The root
+#    manager swaps files underneath a live daemon: the process keeps its old
+#    code and its old config-file name, so after a flash the app talks to a core
+#    that ignores every config it writes — node switching then looks like it
+#    does nothing until the phone is rebooted.
+# ---------------------------------------------------------------------------
+OLDHELPER=/data/adb/modules/magic_v2ray/bin/xhuskydg_helper
+RUN=/mnt/runtime/magicv2ray/run
+if [ -x "$OLDHELPER" ]; then
+    ui_print "- Stopping the engine that still runs the previous build..."
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 8 "$OLDHELPER" service --stop >/dev/null 2>&1
+    else
+        "$OLDHELPER" service --stop >/dev/null 2>&1 &
+        sleep 2
+    fi
+    i=0
+    while [ $i -lt 8 ] && [ -p "$RUN/control.pipe" ]; do sleep 1; i=$((i+1)); done
+    if [ -p "$RUN/control.pipe" ]; then
+        PID=$(cat "$RUN/control_loop.pid" 2>/dev/null)
+        [ -n "$PID" ] && kill -9 "$PID" 2>/dev/null
+        XPID=$(cat "$RUN/xray.pid" 2>/dev/null)
+        [ -n "$XPID" ] && kill -9 "$XPID" 2>/dev/null
+        sleep 1
+    fi
+    rm -f "$RUN/control.pipe" 2>/dev/null
+    ui_print "  Engine stopped; the new build starts at boot or from the app."
+fi
+
+# ---------------------------------------------------------------------------
 # 1. Extract only the matching architecture's binaries.
 #    SKIPUNZIP=1 means nothing is extracted unless it is listed here, so this
 #    block is the module's complete file manifest.

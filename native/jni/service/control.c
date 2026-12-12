@@ -11,6 +11,10 @@
  * (the old `wait` barrier is just the reply to a request). */
 #include "service.h"
 #include "netlink.h"
+
+#ifndef MV_VERSION
+#define MV_VERSION "unknown"          /* build.sh passes the module version */
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -99,12 +103,16 @@ static void verb_status(out_t *o)
 /* log_dump / log_flush are answered by the reader thread too: reading the log must work while a long start / restart job runs */
 static bool is_fast(const char *v)
 {
-    return !strcmp(v, "status") || !strcmp(v, "latency_heartbeat") || !strcmp(v, "log_flush") || !strncmp(v, "log_dump ", 9);
+    return !strcmp(v, "status") || !strcmp(v, "version") || !strcmp(v, "latency_heartbeat") || !strcmp(v, "log_flush") || !strncmp(v, "log_dump ", 9);
 }
 
 static void do_fast(const char *c, out_t *o)
 {
     if (!strcmp(c, "status")) { verb_status(o); return; }
+    /* Which build this daemon process runs. A module flash replaces the binary on
+     * disk but leaves the running process alone; the app asks this to notice that
+     * the daemon is older than the module and restart it. */
+    if (!strcmp(c, "version")) { OUT(o, MV_VERSION); return; }
     if (!strcmp(c, "log_flush")) { xlog_flush(); OUT(o, "ok"); return; }
     if (!strncmp(c, "log_dump ", 9)) {               /* log_dump <lines> <client pid>: the dump lands in RUN_DIR/xlog.<pid> */
         unsigned long n; int pid;

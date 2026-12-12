@@ -147,7 +147,7 @@ function _verAtLeast(v, min) {
 function ensureCoreCaps() {
     if (_coreCaps) return Promise.resolve(_coreCaps);
     if (typeof MV_NONROOT !== 'undefined' && MV_NONROOT) {
-        _coreCaps = { version: '', allowInsecure: true, anytls: true, configV3: true, legacyMark: false, runas: true };
+        _coreCaps = { version: '', allowInsecure: true, anytls: true, configV3: true, legacyMark: false, runas: true, versioned: true };
         CONFIG_JSON = CONFIG_JSON_V3;
         LEGACY_CONFIG_JSON = CONFIG_JSON_V2;
         try { window.coreCaps = _coreCaps; } catch (e) { /* not a browser context */ }
@@ -159,13 +159,63 @@ function ensureCoreCaps() {
         // 6.2.9 renamed the config (config.v3.json) and dropped fwmark 255: an APK
         // newer than the module must keep writing what that module's xray reads.
         const v3 = _verAtLeast(version, '6.2.9');
-        _coreCaps = { version, allowInsecure: fresh, anytls: fresh, configV3: v3, legacyMark: !v3, runas: v3 };
+        _coreCaps = { version, allowInsecure: fresh, anytls: fresh, configV3: v3, legacyMark: !v3, runas: v3,
+            versioned: _verAtLeast(version, '6.2.11') };
         CONFIG_JSON = v3 ? CONFIG_JSON_V3 : CONFIG_JSON_V2;
         LEGACY_CONFIG_JSON = v3 ? CONFIG_JSON_V2 : CONFIG_JSON_V3;
         try { window.coreCaps = _coreCaps; } catch (e) { /* not a browser context */ }
         if (!v3) console.warn('[core] module ' + (version || 'unknown') + ': writing config.v2.json with sockopt.mark 255');
         return _coreCaps;
     });
+}
+
+// ---------------------------------------------------------------------------
+// Engine daemon. A module flash swaps the binary on disk but never the process
+// running it: the old daemon keeps its old code and its old config-file name, so
+// the app would keep talking to a core that ignores the config it writes (node
+// switching then does nothing until a reboot). "version" is answered by 6.2.11+
+// builds; an older daemon answers "unknown command", which is reason enough to
+// replace it with the binary that is on disk now.
+async function _daemonStatus() {
+    return execShellAsync(`${MODDIR}/bin/xhuskydg_helper proxy_control status`);
+}
+async function _daemonVersion() {
+    const out = await execShellAsync(`${MODDIR}/bin/xhuskydg_helper proxy_control version`);
+    const m = (out || '').match(/\bv?\d+\.\d+\.\d+\b/);
+    return m ? m[0] : '';
+}
+async function _startDaemon() {
+    await execShellAsync(`${MODDIR}/bin/xhuskydg_helper service -m ${shQuote(MODDIR)}`);
+    for (let i = 0; i < 20; i++) {
+        await new Promise(r => setTimeout(r, 500));
+        if (await _daemonVersion()) return true;
+    }
+    return false;
+}
+// true when a daemon of the module's own build answers; when it is missing it is
+// started, when it is stale it is stopped and replaced. Non-root has no daemon.
+async function ensureDaemon() {
+    if (MV_NONROOT) return true;
+    const st = await _daemonStatus();
+    if (st === 'stopped') return _startDaemon();
+    if (st !== 'running' && st !== 'crashed') return false;   // no helper / no root: nothing to repair
+    // A module older than 6.2.11 has no "version" verb at all: the daemon is that
+    // module's own build, so there is nothing stale about it.
+    if (!(_coreCaps && _coreCaps.versioned)) return true;
+    const dv = await _daemonVersion();
+    const want = (_coreCaps && _coreCaps.version) || '';
+    if (dv && (!want || _verAtLeast(dv, want))) return true;
+    // older than the module (or does not know "version" at all)
+    await execShellAsync(`${MODDIR}/bin/xhuskydg_helper service --stop`);
+    for (let i = 0; i < 12; i++) {
+        await new Promise(r => setTimeout(r, 500));
+        const gone = (await execShellAsync(`[ -p ${shQuote(STUB_DIR + '/run/control.pipe')} ] && echo y`)) !== 'y';
+        if (gone) break;
+    }
+    const ok = await _startDaemon();
+    if (ok) showToast(t('toast_daemon_updated'), 'success');
+    else showToast(t('toast_daemon_start_failed'), 'error');
+    return ok;
 }
 
 // ---------------------------------------------------------------------------
@@ -730,6 +780,9 @@ function applyActiveConfig(options = {}) {
         const [category, id] = activeConfig.split(':');
         const node = profiles[category]?.nodes?.find(n => n.id === id);
         if (!node) {
+            // Never bail out silently: a selection that cannot be resolved looks
+            // exactly like a node switch that had no effect.
+            showToast(t('toast_no_active_config'), 'error');
             if (onDone) onDone(false);
             return;
         }
@@ -745,7 +798,13 @@ function applyActiveConfig(options = {}) {
     showLoading(t("toast_reload_xray"));
 
     finalizeConfigDns(finalizeSockopt(res.config)).then(finalConfig => writeFileB64(CONFIG_JSON,
-        (_coreCaps && _coreCaps.legacyMark) ? finalConfig : _dropMark255Text(finalConfig), () => {
+        (_coreCaps && _coreCaps.legacyMark) ? finalConfig : _dropMark255Text(finalConfig), (out, err, errno) => {
+        if (errno) {
+            hideLoading();
+            showToast(t('toast_write_failed', { reason: (err || '').trim() || String(errno) }), 'error');
+            if (onDone) onDone(false);
+            return;
+        }
         if (sessionOn) {
             hideLoading();
             showToast(t('ext_select_deferred'), 'info');
@@ -943,7 +1002,13 @@ function writeProConfigAndReload(text, options = {}) {
         return;
     }
     showLoading(t("toast_reload_xray"));
-    writeFileB64(CONFIG_JSON, finalizeSockopt(res.config), () => {
+    writeFileB64(CONFIG_JSON, finalizeSockopt(res.config), (out, err, errno) => {
+        if (errno) {
+            hideLoading();
+            showToast(t('toast_write_failed', { reason: (err || '').trim() || String(errno) }), 'error');
+            if (onDone) onDone(false);
+            return;
+        }
         if (force) {
             _forceRestart(options, onDone);
             return;
@@ -1451,6 +1516,7 @@ async function toggleService(action) {
         // The capability probe must finish first: it decides whether this config may
         // carry allowInsecure / anytls, and a wrong guess stops the engine from loading.
         await ensureCoreCaps();
+        if (!MV_NONROOT) await ensureDaemon();
         // No `!activeConfig` guard any more: an empty selection is the
         // built-in no-proxy node, which produces a perfectly startable
         // router-only config.
@@ -2147,12 +2213,16 @@ async function selectNode(category, id) {
     saveActiveConfig();
     renderProfiles();
 
-    // An external session owns the engine: the new selection is used when it ends.
+    // An external session owns the engine and the engine reads the session's own
+    // config, so a switch would write a file nobody opens. Ask first, then end it:
+    // leaving the user with a selection that never takes effect is worse.
     if (extState().active) {
-        extRefreshBase();
-        showToast(t('ext_select_deferred'), 'info');
-        return true;
+        const ok = await showConfirm(t('confirm_end_session_switch', { name: nodeName }));
+        if (!ok) return false;
+        await endExternalSession();
     }
+    // A daemon older than the module reads another config file: replace it first.
+    if (!MV_NONROOT) await ensureDaemon();
 
     // Write the config and restart only if the engine is already running.
     applyActiveConfig();

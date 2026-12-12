@@ -34,7 +34,7 @@
 namespace {
 
 const char* const kVerbs[] = {
-    "start", "stop", "restart", "reload", "status", "reapply",
+    "start", "stop", "restart", "reload", "status", "reapply", "version",
     "start_monitor", "stop_monitor", "start_monitor_latency", "stop_monitor_latency",
     "latency_heartbeat", "reset_mobile_network", "log_flush",
     "traffic_poll", "traffic_readonly", "traffic_reset", "traffic_stop", "traffic_start",

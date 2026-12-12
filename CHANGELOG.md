@@ -1,3 +1,31 @@
+# Re Magic V2Ray v6.2.11 Release Notes
+
+## Why switching still did nothing after v6.2.10
+
+The config file name was only half of it. **The native daemon is a separate process**, and a module
+flash replaces its binary on disk without touching the process that is running it. That daemon keeps
+its old code and its old config-file name in memory, so the app happily wrote `config.v3.json` while
+the live core still opened `config.v2.json`: every switch was ignored until the phone was rebooted.
+If you flashed v6.2.10 and tested right away, you were still talking to the previous build.
+
+- **Flashing now stops the running engine first.** `customize.sh` asks the old daemon to stop (and
+  kills it by pid if it refuses) before the root manager swaps the files, so the new build is what
+  runs next.
+- **The app checks the daemon it is talking to.** 6.2.11 adds a `version` verb to the control pipe;
+  before a switch or a start the app asks for it. No answer, or an older version than the module,
+  means the daemon predates the flash: the app stops it, starts the binary that is on disk, and says
+  so in a toast. An old module (6.2.10 or earlier) has no such verb and is left alone — it is its own
+  build by definition.
+- **Switching out of an app session now works.** When another app holds a temporary session, Xray
+  reads the session's own config, so a node switch cannot take effect. Instead of a quiet "deferred"
+  toast, the app asks whether to end the session and then switches.
+- **A failed write is reported.** If the config file could not be written (no root, read-only data
+  dir), the app says so with the error instead of reloading the old config and looking like nothing
+  happened.
+
+Flashing this zip is what fixes an already-stuck device; installing only the APK keeps the
+compatibility mode from 6.2.10 and changes nothing about the daemon.
+
 # Re Magic V2Ray v6.2.10 Release Notes
 
 ## Switching nodes works again with a 6.2.8-or-older module

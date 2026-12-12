@@ -212,6 +212,7 @@ helper_src_hash() {
     { find native -type f \( -name '*.c' -o -name '*.cpp' -o -name '*.h' \) -not -path 'native/tests/*' \
             -not -path 'native/curl/*' -print0 | sort -z | xargs -0 sha256sum
       echo "xtables_lock=${MV_XTABLES_LOCK}"
+      echo "version=${VERSION}"
       echo "curl=$(curl_src_hash)"
       echo "xray_sha256=$(xray_sha256 "$arch")"
     } | sha256sum | cut -d' ' -f1
@@ -249,6 +250,7 @@ build_helper() {
     local cflags=(-std=gnu11 -D_GNU_SOURCE -Os -ffunction-sections -fdata-sections
                   -fstack-protector-strong -Wall -Wextra -Wno-override-init
                   "-DMV_XTABLES_LOCK=\"${MV_XTABLES_LOCK}\""
+                  "-DMV_VERSION=\"${VERSION}\""
                   "-DMV_XRAY_SHA256=\"${xsha}\"")
     local cxxflags=(-std=c++17 -Os -ffunction-sections -fdata-sections
                     -I native/curl/curl/include -DCURL_STATICLIB)
