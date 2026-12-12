@@ -147,15 +147,23 @@ function _verAtLeast(v, min) {
 function ensureCoreCaps() {
     if (_coreCaps) return Promise.resolve(_coreCaps);
     if (typeof MV_NONROOT !== 'undefined' && MV_NONROOT) {
-        _coreCaps = { version: '', allowInsecure: true, anytls: true };
+        _coreCaps = { version: '', allowInsecure: true, anytls: true, configV3: true, legacyMark: false, runas: true };
+        CONFIG_JSON = CONFIG_JSON_V3;
+        LEGACY_CONFIG_JSON = CONFIG_JSON_V2;
         try { window.coreCaps = _coreCaps; } catch (e) { /* not a browser context */ }
         return Promise.resolve(_coreCaps);
     }
     return execShellAsync(`grep -m1 '^version=' ${shQuote(MODDIR + '/module.prop')} | cut -d= -f2-`).then(v => {
         const version = (v || '').trim();
         const fresh = _verAtLeast(version, '6.2.7');
-        _coreCaps = { version, allowInsecure: fresh, anytls: fresh };
+        // 6.2.9 renamed the config (config.v3.json) and dropped fwmark 255: an APK
+        // newer than the module must keep writing what that module's xray reads.
+        const v3 = _verAtLeast(version, '6.2.9');
+        _coreCaps = { version, allowInsecure: fresh, anytls: fresh, configV3: v3, legacyMark: !v3, runas: v3 };
+        CONFIG_JSON = v3 ? CONFIG_JSON_V3 : CONFIG_JSON_V2;
+        LEGACY_CONFIG_JSON = v3 ? CONFIG_JSON_V2 : CONFIG_JSON_V3;
         try { window.coreCaps = _coreCaps; } catch (e) { /* not a browser context */ }
+        if (!v3) console.warn('[core] module ' + (version || 'unknown') + ': writing config.v2.json with sockopt.mark 255');
         return _coreCaps;
     });
 }
@@ -678,9 +686,13 @@ function _forceRestart(options, onDone) {
 //   tcpFastOpen  - a reconnecting flow skips the handshake round trip.
 // They are set once here for every outbound that dials a socket, so no node,
 // chain hop or imported profile has to carry them by hand.
-function finalizeSockopt(cfg) {
+function finalizeSockopt(input) {
+    let cfg = input, asText = false;
+    if (typeof input === 'string') {
+        try { cfg = JSON.parse(input); asText = true; } catch (e) { return input; }
+    }
     const outs = cfg && cfg.outbounds;
-    if (!Array.isArray(outs)) return cfg;
+    if (!Array.isArray(outs)) return input;
     for (const o of outs) {
         if (!o || o.protocol === 'blackhole' || o.protocol === 'dns') continue;
         const ss = o.streamSettings || (o.streamSettings = {});
@@ -688,8 +700,11 @@ function finalizeSockopt(cfg) {
         if (so.tcpNoDelay === undefined) so.tcpNoDelay = true;
         if (so.tcpFastOpen === undefined) so.tcpFastOpen = true;
         if (so.tcpKeepAliveIdle === undefined) so.tcpKeepAliveIdle = 45;
+        // A pre-6.2.9 core has no uid bypass: every dialing outbound must carry
+        // fwmark 255 or xray's own packets loop back into the tun.
+        if (!MV_NONROOT && _coreCaps && _coreCaps.legacyMark) so.mark = 255;
     }
-    return cfg;
+    return asText ? JSON.stringify(cfg, null, 2) : cfg;
 }
 
 function applyActiveConfig(options = {}) {
@@ -729,7 +744,8 @@ function applyActiveConfig(options = {}) {
     }
     showLoading(t("toast_reload_xray"));
 
-    finalizeConfigDns(finalizeSockopt(res.config)).then(finalConfig => writeFileB64(CONFIG_JSON, _dropMark255Text(finalConfig), () => {
+    finalizeConfigDns(finalizeSockopt(res.config)).then(finalConfig => writeFileB64(CONFIG_JSON,
+        (_coreCaps && _coreCaps.legacyMark) ? finalConfig : _dropMark255Text(finalConfig), () => {
         if (sessionOn) {
             hideLoading();
             showToast(t('ext_select_deferred'), 'info');
@@ -842,16 +858,26 @@ function validateCustomConfig(text) {
     }
     if (tunIn.tag !== 'tun-in') warnings.push(t('pro_warn_tun_tag'));
 
-    // There is no fwmark any more: xray runs as its own uid (999909999), which the tun rules always bypass.
-    // A sockopt.mark = 255 left over from a config.v3.json would send the socket to netId 255 (no such network),
-    // so it is only warned about here and removed from the saved config.
     const dialing = outbounds.filter(o => o && o.protocol !== 'blackhole' && o.protocol !== 'dns');
-    dialing.forEach(o => {
-        if (o.streamSettings?.sockopt?.mark === 255) {
-            warnings.push(t('pro_warn_mark', { tag: o.tag || o.protocol || '?' }));
+    if (!MV_NONROOT && _coreCaps && _coreCaps.legacyMark) {
+        // Pre-6.2.9 core: fwmark 255 is what keeps xray's own sockets out of the tun, so it is required.
+        const marked = dialing.filter(o => o.streamSettings?.sockopt?.mark === 255);
+        if (dialing.length && !marked.length) {
+            return { ok: false, error: t('pro_err_no_mark'), warnings };
         }
-    });
-    _stripMark255(cfg);
+        dialing.forEach(o => {
+            if (o.streamSettings?.sockopt?.mark !== 255) warnings.push(t('pro_warn_mark', { tag: o.tag || o.protocol || '?' }));
+        });
+    } else {
+        // v3 core: no fwmark. A leftover 255 would point the socket at netId 255 (no such network),
+        // so it is only warned about here and removed from the saved config.
+        dialing.forEach(o => {
+            if (o.streamSettings?.sockopt?.mark === 255) {
+                warnings.push(t('pro_warn_mark', { tag: o.tag || o.protocol || '?' }));
+            }
+        });
+        _stripMark255(cfg);
+    }
 
     const socksIn = inbounds.find(i => i && i.protocol === 'socks' && i.tag === 'socks-test-in');
     if (!socksIn) warnings.push(t('pro_warn_no_socks'));
@@ -917,7 +943,7 @@ function writeProConfigAndReload(text, options = {}) {
         return;
     }
     showLoading(t("toast_reload_xray"));
-    writeFileB64(CONFIG_JSON, res.config, () => {
+    writeFileB64(CONFIG_JSON, finalizeSockopt(res.config), () => {
         if (force) {
             _forceRestart(options, onDone);
             return;
@@ -1022,7 +1048,9 @@ function loadState(callback) {
                     const legacy = (configOut || '').slice(0, nl < 0 ? undefined : nl).trim() === 'V2';
                     customConfigText = (nl < 0 ? '' : configOut.slice(nl + 1)).trim();
                     if (legacy && customConfigText) {
-                        customConfigText = _dropMark255Text(customConfigText);
+                        customConfigText = (_coreCaps && _coreCaps.legacyMark)
+                            ? finalizeSockopt(customConfigText)
+                            : _dropMark255Text(customConfigText);
                         writeFileB64(CONFIG_JSON, customConfigText, () => {});
                     }
                     execShell(`cat '${HOSTS_FILE}' 2>/dev/null || echo ''`, (hostsRaw) => {
@@ -1040,8 +1068,9 @@ function loadState(callback) {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-    ensureCoreCaps();
-    loadState(() => {
+    // The module's core decides which config file name and mark scheme is used:
+    // finish that probe before any path is read or written.
+    ensureCoreCaps().then(() => loadState(() => {
         applyI18n();
         applyRunModeUi();
         updateStatusDisplay();
@@ -1057,7 +1086,7 @@ document.addEventListener('DOMContentLoaded', () => {
         checkExternalRequest();
         extReconcile();
         renderExtBanner();
-    });
+    }));
 });
  
 // Run mode (root / non-root). The mode box only exists in the APK host. In non-root mode the
@@ -6845,7 +6874,7 @@ function _buildProbeScript(tmpFile, configB64, innerCmd, settleSec = 1) {
         else
             export XRAY_LOCATION_ASSET=${shQuote(MODDIR + '/bin')}
         fi
-        ${MV_NONROOT ? '' : MODDIR + '/bin/xhuskydg_helper runas '}${MODDIR}/bin/xray run -c ${shQuote(tmpFile)} >/dev/null 2>&1 &
+        ${(_coreCaps && _coreCaps.runas) ? MODDIR + '/bin/xhuskydg_helper runas ' : ''}${MODDIR}/bin/xray run -c ${shQuote(tmpFile)} >/dev/null 2>&1 &
         XPID=$!
         ${settleSec > 0 ? `sleep ${settleSec}` : ''}
         ${innerCmd}
@@ -6872,7 +6901,7 @@ async function _startProbeXray(tmpFile, configB64) {
         else
             export XRAY_LOCATION_ASSET=${shQuote(MODDIR + '/bin')}
         fi
-        ${MV_NONROOT ? '' : MODDIR + '/bin/xhuskydg_helper runas '}${MODDIR}/bin/xray run -c ${shQuote(tmpFile)} >/dev/null 2>&1 &
+        ${(_coreCaps && _coreCaps.runas) ? MODDIR + '/bin/xhuskydg_helper runas ' : ''}${MODDIR}/bin/xray run -c ${shQuote(tmpFile)} >/dev/null 2>&1 &
         XPID=$!
         ( sleep ${PROBE_XRAY_TTL_S}
           grep -qa ${shQuote(tmpFile)} /proc/$XPID/cmdline 2>/dev/null && kill -9 $XPID 2>/dev/null
@@ -7016,7 +7045,7 @@ async function _runObsProbe(baseCfgStr, probeUrl) {
             cache: true,
             timeoutMs: SYSDNS_PROBE_TIMEOUT_MS
         });
-        const configB64 = utoa(finalConfig);
+        const configB64 = utoa(finalizeSockopt(finalConfig));
 
         // obsprobe prints lines of "<tag>\t<alive 0|1>\t<delay ms>" from the observatory.
         const innerCmd = `RES=$(${shQuote(MODDIR + '/bin/xhuskydg_helper')} obsprobe ${testIp}:${testPort} ` +
@@ -7081,7 +7110,7 @@ async function _runIpCheck(node, show) {
             cache: true,
             timeoutMs: SYSDNS_PROBE_TIMEOUT_MS
         });
-        const configB64 = utoa(finalConfig);
+        const configB64 = utoa(finalizeSockopt(finalConfig));
         const probe = await _startProbeXray(tmpFile, configB64);
         if (!probe) { show("?", PING_RED); return; }
         let ip = '';
@@ -7243,7 +7272,7 @@ async function _fetchNodeLoc(node) {
             cache: true,
             timeoutMs: SYSDNS_PROBE_TIMEOUT_MS
         });
-        const configB64 = utoa(finalConfig);
+        const configB64 = utoa(finalizeSockopt(finalConfig));
         const probe = await _startProbeXray(tmpFile, configB64);
         if (!probe) return '';
         let text = '';

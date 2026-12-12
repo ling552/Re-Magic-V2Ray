@@ -6,8 +6,15 @@ const DATADIR = MV_NONROOT ? ksu.datadir() : "/data/adb/magic_v2ray";
 const PROFILES_FILE = `${DATADIR}/profiles.base64`;
 const SETTINGS_FILE = `${DATADIR}/settings.base64`;
 const ACTIVE_FILE = `${DATADIR}/active_config.txt`;
-const CONFIG_JSON = `${DATADIR}/config.v3.json`;
-const LEGACY_CONFIG_JSON = `${DATADIR}/config.v2.json`;   // before v3: carried over once, minus sockopt.mark 255
+// The engine's config file name depends on the core that is actually on disk:
+//   6.2.9+  -> config.v3.json (xray bypasses the tun by its uid, no sockopt.mark)
+//   <=6.2.8 -> config.v2.json (xray bypasses the tun by fwmark 255)
+// ensureCoreCaps() reads the module's module.prop and fills these in before the
+// first read/write; non-root always uses v3 (the engine is this APK's own xray).
+const CONFIG_JSON_V3 = `${DATADIR}/config.v3.json`;
+const CONFIG_JSON_V2 = `${DATADIR}/config.v2.json`;
+let CONFIG_JSON = CONFIG_JSON_V3;
+let LEGACY_CONFIG_JSON = CONFIG_JSON_V2;   // the other name: carried over once when it is the only one
 const IP_HUNT_FILE = `${DATADIR}/ip_hunt.list`;
 // User-managed geo databases (geoip.dat, geosite.dat, extra *.dat for "ext:"). The engine reads this directory
 // through XRAY_LOCATION_ASSET; anything xray is run for by hand (node probes) must point at it too.

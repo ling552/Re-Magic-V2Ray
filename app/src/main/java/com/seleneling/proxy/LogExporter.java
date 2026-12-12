@@ -122,7 +122,10 @@ final class LogExporter {
         if (session) {
             entries.putIfAbsent("session.txt", sessionInfo(c, cfgDir));
         }
-        entries.put("config.json", configJson(cfgDir + "/config.v3.json"));
+        // config.v3.json on a 6.2.9+ core, config.v2.json on an older module (the app follows the module).
+        java.io.File cfg3 = new java.io.File(cfgDir, "config.v3.json");
+        java.io.File cfg2 = new java.io.File(cfgDir, "config.v2.json");
+        entries.put("config.json", configJson((cfg3.isFile() ? cfg3 : cfg2).getPath()));
         entries.put("network.txt", networkInfo(nonRoot, datadir, stubdir));
 
         // 3. zip it

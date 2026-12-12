@@ -1,3 +1,28 @@
+# Re Magic V2Ray v6.2.10 Release Notes
+
+## Switching nodes works again with a 6.2.8-or-older module
+
+- **The APK now writes the config file the on-disk core actually reads.** v6.2.9 renamed the engine
+  config to `config.v3.json`, but only the v6.2.9 module's xray reads that name; an older module keeps
+  reading `config.v2.json`. Installing the v6.2.9 APK without flashing the new zip therefore wrote a
+  file the running service never opened, and every node switch was ignored - the engine stayed on the
+  node from the old v2 config. `ensureCoreCaps()` now reads the module's `module.prop` and picks the
+  path: `v6.2.9+` -> `config.v3.json`, `<=6.2.8` -> `config.v2.json`. The probe finishes before the
+  first read/write.
+- **The same applies to the mark scheme.** A pre-6.2.9 core has no uid bypass, so every dialing outbound
+  must carry `sockopt.mark = 255`; the page puts it back only for those cores (and keeps stripping a
+  leftover 255 on v3 cores). Pro-mode validation follows the same rule: mark required on old cores,
+  removed on new ones.
+- **External sessions follow it too.** `magicv2ray://connect` writes its override config under the same
+  name the core reads, with marks added on old cores.
+- **The built-in latency probes keep working on an old module.** `xhuskydg_helper runas` first appeared
+  in 6.2.9; the probe script now uses it only when the module has it, runs xray directly otherwise, and
+  gives probe configs `sockopt.mark = 255` on pre-6.2.9 cores so they leave through the real interface.
+- **Log export picks whichever config exists** (`config.v3.json` or `config.v2.json`).
+
+If the module is already on v6.2.9 or newer, nothing changes: the page keeps writing `config.v3.json`
+without marks, and the uid bypass is used.
+
 # Re Magic V2Ray v6.2.9 Release Notes
 
 Upstream shipped v7.0 while this fork was at 6.2.8. Everything below was ported onto the fork's own

@@ -627,7 +627,11 @@ async function _extStart(req, ov, name, excludes, configText, nodeInfo) {
         const dir = shQuote(OVERRIDE_DIR);
         const prep = await _extExec(`umask 077; rm -rf ${dir}; mkdir -p ${dir} && chmod 700 ${dir}`);
         let ok = prep.errno === 0;
-        ok = ok && await _extWrite(`${OVERRIDE_DIR}/config.v3.json`, configText);
+        // The engine reads the override config under the same name its core knows:
+        // config.v3.json on 6.2.9+, config.v2.json on older modules.
+        const sessionCfgName = CONFIG_JSON.split('/').pop();
+        const sessionCfg = (_coreCaps && _coreCaps.legacyMark) ? finalizeSockopt(configText) : configText;
+        ok = ok && await _extWrite(`${OVERRIDE_DIR}/${sessionCfgName}`, sessionCfg);
         ok = ok && await _extWrite(`${OVERRIDE_DIR}/settings.base64`, utoa(_extSettingsText(merged)));
         // Who asked and for which node: read back by "Export app logs" so the export describes the session, not the user's own
         // node / settings. Same tmpfs / cache dir as config.v3.json (which already holds the node), gone when the session ends.
@@ -710,7 +714,7 @@ async function extReconcile() {
     _extReconciling = true;
     try {
         const st = (await _extExec(`${MODDIR}/bin/xhuskydg_helper proxy_control status`)).out;
-        const hasBase = (await _extExec(`[ -s ${shQuote(OVERRIDE_DIR + '/config.v3.json')} ] && echo y`)).out === 'y';
+        const hasBase = (await _extExec(`[ -s ${shQuote(OVERRIDE_DIR + '/' + CONFIG_JSON.split('/').pop())} ] && echo y`)).out === 'y';
         if (st === 'running' && hasBase) return;
         const r = await _extCall('extAbandon');     // too young a session is left alone (its engine may be starting)
         if (r.code === 0) {
